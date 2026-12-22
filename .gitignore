@@ -1,0 +1,8 @@
+.DS_Store
+# Extracted text of the book, for grepping. Regenerate with the command in NOTES.md
+.book/
+
+# Local notes / knowledge-base material — never committed
+note-*.md
+NOTES.md
+GODOT4-DELTAS.md

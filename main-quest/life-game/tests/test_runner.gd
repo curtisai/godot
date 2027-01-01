@@ -42,6 +42,8 @@ func _process(_delta: float) -> bool:
     _test_board_view_redraws_on_resize()
     _test_hud_direction_state()
     _test_hud_speed_slider()
+    _test_hud_nested_type()
+    _test_hud_nested_fast()
     _test_hud_nested_playback()
     _test_nested_ui()
     print("%d checks, %d failures" % [_checks, _failures])
@@ -673,13 +675,66 @@ func _test_hud_speed_slider() -> void:
     check(_view_all_requested, "view all button emits request")
     hud.free()
 
+func _test_hud_nested_type() -> void:
+    var hud = HUD.new()
+    root.add_child(hud)
+    check(hud.has_signal("nested_type_selected"), "HUD reports nested type selections")
+    if not hud.has_signal("nested_type_selected"):
+        hud.free()
+        return
+    var selector = hud._nested_type_selector
+    check(not selector.disabled and selector.get_selected_id() == 0 and hud._nested_type == 0, "default nested type is Fast")
+    check(selector.item_count == 2 and selector.get_item_text(0) == "Fast (for fun)" and selector.get_item_text(1) == "Slow-motion (genuine)", "nested type choices")
+    var selections := []
+    hud.nested_type_selected.connect(func(id): selections.append(id))
+    selector.select(1)
+    selector.item_selected.emit(1)
+    check(selections == [1] and hud._nested_type == 1, "selecting Slow-motion stores and emits ID 1")
+    for mode in [HUD.Mode.CROP, HUD.Mode.ENTERING, HUD.Mode.NESTED, HUD.Mode.EXITING]:
+        hud.update_state(LifeModel.PlayMode.STOPPED, 0, false, mode)
+        check(selector.disabled, "nested type locked in mode %d" % mode)
+    hud.update_state(LifeModel.PlayMode.STOPPED, 0, false)
+    check(not selector.disabled and selector.get_selected_id() == 1, "regular restores selector and keeps choice")
+    selector.select(0)
+    selector.item_selected.emit(0)
+    check(selections == [1, 0] and hud._nested_type == 0, "selecting Fast stores and emits ID 0")
+    hud.free()
+
+func _test_hud_nested_fast() -> void:
+    var hud = HUD.new()
+    root.add_child(hud)
+    check(hud.has_method("update_nested_fast"), "HUD accepts Fast playback updates")
+    if not hud.has_method("update_nested_fast"):
+        hud.free()
+        return
+    hud._speed_slider.value = 19
+    hud.update_nested_playback("Slow-motion", 0.5, false, true, false, false)
+    hud.update_nested_fast(LifeModel.PlayMode.STOPPED, 0, false)
+    check(hud._revert_button.disabled and hud._step_backward_button.disabled, "Fast starts without history")
+    check(not hud._nested_progress.visible and hud._state_label.text == "Fast: Stopped", "Fast hides slow progress")
+    check(hud._speed_slider.editable and hud._speed_label.text == "Speed: 19 gen/s", "Fast restores selected speed")
+    check(not hud._start_button.disabled and hud._stop_button.disabled and not hud._step_forward_button.disabled, "Fast stopped allows start and step")
+    check(not hud._reset_button.disabled and not hud._view_all_button.disabled, "Fast allows reset and view all")
+    check(not hud._nested_button.disabled and hud._nested_button.text == "Exit Nested", "Fast allows exit")
+    check(hud._nested_type_selector.disabled and hud._grid.disabled and hud._pattern_buttons.all(func(b): return b.disabled), "Fast locks selectors and patterns")
+    hud.update_nested_fast(LifeModel.PlayMode.STOPPED, 5, true)
+    check(hud._generation_label.text == "Nested (Fast): gen 5", "Fast shows meta-generation")
+    check(not hud._revert_button.disabled and not hud._step_backward_button.disabled, "Fast unlocks history")
+    hud.update_nested_fast(LifeModel.PlayMode.FORWARD, 6, true)
+    check(hud._state_label.text == "Fast: Playing forward" and not hud._stop_button.disabled, "Fast forward allows stop")
+    check(hud._step_forward_button.disabled and hud._step_backward_button.disabled and not hud._revert_button.disabled, "Fast playing allows reversal but locks stepping")
+    hud.update_nested_fast(LifeModel.PlayMode.BACKWARD, 5, true)
+    check(hud._state_label.text == "Fast: Reverting backward" and not hud._start_button.disabled, "Fast backward allows start")
+    check(hud._panel.position.y + hud._panel.get_combined_minimum_size().y <= 720, "Fast controls fit 720p")
+    hud.free()
+
 func _test_hud_nested_playback() -> void:
     var hud = HUD.new()
     root.add_child(hud)
     hud._speed_slider.value = 17
     hud.update_state(LifeModel.PlayMode.STOPPED, 3, true, HUD.Mode.NESTED)
     check(hud._start_button.disabled and hud._step_forward_button.disabled, "nested waits for playback flags")
-    check(hud._speed_label.text == "Speed: N/A (nested)", "nested replaces regular speed")
+    check(hud._speed_label.text == "Speed: N/A (slow-motion)", "slow-motion replaces regular speed")
     check(hud.has_method("update_nested_playback"), "HUD accepts nested playback updates")
     if not hud.has_method("update_nested_playback"):
         hud.free()
@@ -703,7 +758,7 @@ func _test_hud_nested_playback() -> void:
     check(not hud._start_button.disabled and hud._stop_button.disabled and hud._step_forward_button.disabled, "paused allows resume only")
     check(hud._reset_button.disabled, "nested respects disabled reset flag")
     check(hud._revert_button.disabled and hud._step_backward_button.disabled, "nested locks history")
-    check(not hud._speed_slider.editable and hud._speed_label.text == "Speed: N/A (nested)", "nested locks speed")
+    check(not hud._speed_slider.editable and hud._speed_label.text == "Speed: N/A (slow-motion)", "slow-motion locks speed")
     check(hud._grid.disabled and hud._pattern_buttons.all(func(b): return b.disabled), "nested locks grid and patterns")
 
     hud.update_state(LifeModel.PlayMode.STOPPED, 3, true, HUD.Mode.EXITING)

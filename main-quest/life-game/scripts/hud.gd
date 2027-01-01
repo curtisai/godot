@@ -23,8 +23,10 @@ signal speed_changed(speed: float)
 signal view_all_requested
 signal nested_requested
 signal grid_selected(n: int)
+signal nested_type_selected(nested_type: int)
 
 enum Mode { REGULAR, CROP, ENTERING, NESTED, EXITING }
+enum NestedType { FAST, SLOW }
 
 const PatternCatalog = preload("res://scripts/pattern_catalog.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
@@ -43,6 +45,8 @@ var _reset_button: Button
 var _view_all_button: Button
 var _nested_button: Button
 var _grid: OptionButton
+var _nested_type_selector: OptionButton
+var _nested_type := NestedType.FAST
 var _panel: PanelContainer
 var _pattern_buttons: Array[Button] = []
 
@@ -143,6 +147,20 @@ func _ready() -> void:
 	_grid.select(2)
 	_grid.item_selected.connect(func(index): grid_selected.emit(_grid.get_item_id(index)))
 	controls.add_child(_grid)
+	var type_label := Label.new()
+	type_label.text = "Nested type"
+	controls.add_child(type_label)
+	_nested_type_selector = OptionButton.new()
+	_nested_type_selector.add_item("Fast (for fun)", NestedType.FAST)
+	_nested_type_selector.add_item("Slow-motion (genuine)", NestedType.SLOW)
+	_nested_type_selector.select(0)
+	_nested_type_selector.item_selected.connect(_on_nested_type_selected)
+	controls.add_child(_nested_type_selector)
+
+
+func _on_nested_type_selected(index: int) -> void:
+	_nested_type = _nested_type_selector.get_item_id(index)
+	nested_type_selected.emit(_nested_type)
 
 
 func panel_right() -> float:
@@ -182,10 +200,20 @@ func update_state(play_mode: int, generation: int, can_step_backward: bool, mode
 	if mode == Mode.NESTED:
 		update_nested_playback("Stopped", 0.0, false, false, false, false)
 		return
-	var locked := mode != Mode.REGULAR
+	_update_timeline(play_mode, can_step_backward, mode)
+	_generation_label.text = "Generation: %d" % generation if mode == Mode.REGULAR else "Nested Life"
+
+
+func update_nested_fast(play_mode: int, meta_generation: int, can_step_backward: bool) -> void:
+	_update_timeline(play_mode, can_step_backward, Mode.NESTED)
+	_generation_label.text = "Nested (Fast): gen %d" % meta_generation
+	_state_label.text = "Fast: " + _state_label.text
+
+
+func _update_timeline(play_mode: int, can_step_backward: bool, mode: Mode) -> void:
+	var locked := mode in [Mode.CROP, Mode.ENTERING, Mode.EXITING]
 	_nested_progress.hide()
 	_speed_label.text = "Speed: %d gen/s" % int(_speed_slider.value)
-	_generation_label.text = "Nested Life" if locked else "Generation: %d" % generation
 	if mode == Mode.CROP:
 		_state_label.text = "Crop: click or Enter to keep · Esc to cancel"
 	elif locked:
@@ -197,38 +225,38 @@ func update_state(play_mode: int, generation: int, can_step_backward: bool, mode
 	else:
 		_state_label.text = "Stopped"
 	var is_playing := play_mode != LifeModel.PlayMode.STOPPED
-	_update_shared_controls(mode, is_playing, can_step_backward)
+	_update_shared_controls(mode, is_playing, not locked, can_step_backward)
 	_start_button.disabled = locked
 	_reset_button.disabled = locked
 	_stop_button.disabled = locked or not is_playing
 	_step_forward_button.disabled = locked or is_playing
 
 
-# During nested playback the controller supplies the available actions and
-# progress directly; regular timeline history never applies to a meta-step.
+# Slow-motion has no timeline history. The controller supplies progress and actions.
 func update_nested_playback(status_text: String, progress_ratio: float, can_start: bool,
 		can_stop: bool, can_step_forward: bool, can_reset: bool) -> void:
 	_generation_label.text = "Nested Life"
 	_state_label.text = status_text
 	_nested_progress.value = progress_ratio * 100.0
 	_nested_progress.show()
-	_speed_label.text = "Speed: N/A (nested)"
-	_update_shared_controls(Mode.NESTED, false, false)
+	_speed_label.text = "Speed: N/A (slow-motion)"
+	_update_shared_controls(Mode.NESTED, false, false, false)
 	_start_button.disabled = not can_start
 	_stop_button.disabled = not can_stop
 	_step_forward_button.disabled = not can_step_forward
 	_reset_button.disabled = not can_reset
 
 
-func _update_shared_controls(mode: Mode, is_playing: bool, can_step_backward: bool) -> void:
+func _update_shared_controls(mode: Mode, is_playing: bool, timeline_enabled: bool, can_step_backward: bool) -> void:
 	var locked := mode != Mode.REGULAR
 	var transition := mode == Mode.ENTERING or mode == Mode.EXITING
 	_grid.disabled = locked
+	_nested_type_selector.disabled = locked
 	_nested_button.disabled = transition or mode == Mode.CROP
 	_nested_button.text = "Exit Nested" if mode in [Mode.NESTED, Mode.EXITING] else "Enter Nested"
-	_speed_slider.editable = not locked
+	_speed_slider.editable = timeline_enabled
 	_view_all_button.disabled = transition
-	_revert_button.disabled = locked or not can_step_backward
-	_step_backward_button.disabled = locked or is_playing or not can_step_backward
+	_revert_button.disabled = not timeline_enabled or not can_step_backward
+	_step_backward_button.disabled = is_playing or _revert_button.disabled
 	for button in _pattern_buttons:
 		button.disabled = locked or is_playing

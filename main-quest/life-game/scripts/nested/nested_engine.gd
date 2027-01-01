@@ -37,6 +37,7 @@ var _shader: RID
 var _pipeline: RID
 var _params: RID
 var _buffers: Array[RID] = []
+var _flags: Array[RID] = []
 var _sets: Array[RID] = []
 var _current := 0
 var _groups: Vector2i
@@ -268,7 +269,7 @@ func _init_gpu(initial: PackedByteArray, words: int, rows: int) -> bool:
 		printerr("Nested Life requires a local RenderingDevice (windowed Forward+/Mobile).")
 		return false
 	var source := RDShaderSource.new()
-	source.source_compute = FileAccess.get_file_as_string("res://scripts/nested/life_step_tiled.glsl").trim_prefix("#[compute]")
+	source.source_compute = FileAccess.get_file_as_string("res://scripts/nested/life_step_rows.glsl").trim_prefix("#[compute]")
 	var spirv := _rd.shader_compile_spirv_from_source(source)
 	if not spirv.compile_error_compute.is_empty():
 		push_error(spirv.compile_error_compute)
@@ -286,7 +287,8 @@ func _init_gpu(initial: PackedByteArray, words: int, rows: int) -> bool:
 
 func _create_buffers(initial: PackedByteArray, words: int, rows: int) -> bool:
 	_current = 0
-	_groups = Vector2i((words + 7) >> 3, (rows + 7) >> 3)
+	# Each 4x8 group covers four words across and 8 * 16 rows.
+	_groups = Vector2i((words + 3) >> 2, (rows + 127) >> 7)
 	_params = _rd.storage_buffer_create(8, PackedInt32Array([words, rows]).to_byte_array())
 	var zeros := PackedByteArray()
 	if not _params.is_valid() or zeros.resize(initial.size()) != OK:
@@ -294,9 +296,28 @@ func _create_buffers(initial: PackedByteArray, words: int, rows: int) -> bool:
 	_buffers = [_rd.storage_buffer_create(initial.size(), initial), _rd.storage_buffer_create(zeros.size(), zeros)]
 	if not _buffers[0].is_valid() or not _buffers[1].is_valid():
 		return false
+	# One change mask per 16-row word column, plus two guard rows.
+	# Force a full first pass: there is no preceding generation to compare.
+	var flags := PackedByteArray()
+	if flags.resize(words * (((rows + 15) >> 4) + 2) * 4) != OK:
+		return false
+	var second := _rd.storage_buffer_create(flags.size(), flags)
+	flags.fill(255)
+	# The field guards never change. Clear their flags too, so they don't
+	# keep the outer blocks active on every other generation.
+	var stride := words * 4
+	for offset in range(0, flags.size(), stride):
+		flags.encode_u32(offset, 0)
+		flags.encode_u32(offset + stride - 4, 0)
+	for offset in range(0, stride, 4):
+		flags.encode_u32(offset, 0)
+		flags.encode_u32(flags.size() - stride + offset, 0)
+	_flags = [_rd.storage_buffer_create(flags.size(), flags), second]
+	if not _flags[0].is_valid() or not _flags[1].is_valid():
+		return false
 	for i in 2:
 		var uniforms: Array[RDUniform] = []
-		for rid in [_buffers[i], _buffers[1 - i], _params]:
+		for rid in [_buffers[i], _buffers[1 - i], _params, _flags[i], _flags[1 - i]]:
 			var uniform := RDUniform.new()
 			uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 			uniform.binding = uniforms.size()
@@ -329,11 +350,12 @@ func _read_current() -> PackedByteArray:
 func _shutdown_gpu() -> void:
 	if _rd == null:
 		return
-	for rid in _sets + _buffers + [_params, _pipeline, _shader]:
+	for rid in _sets + _buffers + _flags + [_params, _pipeline, _shader]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
 	_sets.clear()
 	_buffers.clear()
+	_flags.clear()
 	_params = RID()
 	_pipeline = RID()
 	_shader = RID()

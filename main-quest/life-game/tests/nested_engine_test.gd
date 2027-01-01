@@ -56,14 +56,24 @@ func _run() -> void:
 func _kernel() -> bool:
 	# Partial workgroups in both axes, including word and workgroup crossings.
 	const WORDS := 19
-	const ROWS := 27
+	const ROWS := 133
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 42
 	var live := {}
-	for y in range(1, ROWS - 1):
+	for y in range(1, 45):
 		for x in range(32, (WORDS - 1) * 32):
 			if rng.randf() < 0.35:
 				live[Vector2i(x, y)] = true
+	# Cross word and row-block edges. An isolated cell must also stay
+	# dead when its quiet block reuses the older ping-pong buffer.
+	for x in range(255, 258):
+		live[Vector2i(x, 96)] = true
+	live[Vector2i(330, 117)] = true
+	# A glider enters a previously quiet block across the corner at (128, 81).
+	for cell in [Vector2i(1, 0), Vector2i(2, 1), Vector2i(0, 2), Vector2i(1, 2), Vector2i(2, 2)]:
+		live[Vector2i(125, 78) + cell] = true
+	for x in range(411, 414):
+		live[Vector2i(x, ROWS - 2)] = true
 	if not _check(engine._init_gpu(_pack(live, WORDS, ROWS), WORDS, ROWS), "GPU setup"):
 		return false
 	for generation in range(1, 7):
@@ -74,7 +84,7 @@ func _kernel() -> bool:
 		engine._dispatch(1)
 		if not _check(engine._read_current() == _pack(live, WORDS, ROWS), "CPU/GPU gen %d" % generation):
 			return false
-	print("Tiled GPU vs CPU: PASS (6 generations)")
+	print("GPU vs CPU: PASS (6 generations)")
 	return true
 
 
@@ -178,3 +188,11 @@ func _blinker(n: int) -> void:
 	_check(steps == [expected] and engine.get_meta_bits() == expected, "decoded blinker")
 	print("N=", n, " gen ", engine.get_micro_generation(), " live: ",
 		Pattern.meta_bits_to_regular_cells(engine.get_meta_bits(), n))
+	if "--bench-chunks" in OS.get_cmdline_user_args():
+		# Continue the same field, timing submit/sync without another decode.
+		for chunk in [64, 128, 256]:
+			var start := Time.get_ticks_usec()
+			for j in 2048 / chunk:
+				engine._dispatch(chunk)
+			var ms := (Time.get_ticks_usec() - start) / 1e3 / 2048
+			print("N=%d chunk=%d %.5f ms/gen %.2f ms/chunk" % [n, chunk, ms, ms * chunk])

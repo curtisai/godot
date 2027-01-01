@@ -1,0 +1,13 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://dfanif3jd21bv"
+path="res://.godot/imported/life_step_rows.glsl-127ab4dfac778eb2fea65bd06f8dd2fc.res"
+
+[deps]
+
+source_file="res://scripts/nested/life_step_rows.glsl"
+dest_files=["res://.godot/imported/life_step_rows.glsl-127ab4dfac778eb2fea65bd06f8dd2fc.res"]
+
+[params]

@@ -1,0 +1,13 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://bokjupxabkas3"
+path="res://.godot/imported/life_step.glsl-662a55f2699b4c497eed0581752d3ecc.res"
+
+[deps]
+
+source_file="res://spike/life_step.glsl"
+dest_files=["res://.godot/imported/life_step.glsl-662a55f2699b4c497eed0581752d3ecc.res"]
+
+[params]

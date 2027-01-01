@@ -26,3 +26,4 @@ window/size/mode=2
 
 environment/defaults/default_clear_color=Color(0.06, 0.07, 0.09, 1)
 textures/vram_compression/import_etc2_astc=true
+renderer/rendering_method="forward_plus"

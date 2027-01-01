@@ -45,6 +45,7 @@ var _reset_button: Button
 var _view_all_button: Button
 var _nested_button: Button
 var _grid: OptionButton
+var _grid_index := 2
 var _nested_type_selector: OptionButton
 var _nested_type := NestedType.FAST
 var _panel: PanelContainer
@@ -145,8 +146,8 @@ func _ready() -> void:
 	_grid.add_item("4×4 (fast)", 4)
 	_grid.add_item("6×6 (medium)", 6)
 	_grid.add_item("8×8 (slow)", 8)
-	_grid.select(2)
-	_grid.item_selected.connect(func(index): grid_selected.emit(_grid.get_item_id(index)))
+	_grid.select(_grid_index)
+	_grid.item_selected.connect(_on_grid_selected)
 	controls.add_child(_grid)
 	var type_label := Label.new()
 	type_label.text = "Nested type"
@@ -163,6 +164,14 @@ func _ready() -> void:
 func _update_selectors(locked: bool) -> void:
 	_nested_type_selector.disabled = locked
 	_grid.disabled = locked or _nested_type == NestedType.FAST
+
+
+func _on_grid_selected(index: int) -> void:
+	if _grid.disabled:
+		_grid.select(_grid_index)
+		return
+	_grid_index = index
+	grid_selected.emit(_grid.get_item_id(index))
 
 
 func _on_nested_type_selected(index: int) -> void:

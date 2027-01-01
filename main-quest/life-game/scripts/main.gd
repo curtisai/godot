@@ -39,13 +39,27 @@ func _ready() -> void:
     hud.pattern_selected.connect(_on_pattern_selected)
     hud.speed_changed.connect(_on_speed_changed)
     hud.view_all_requested.connect(board_view.view_all)
-    hud.grid_selected.connect(func(n): _grid_n = n)
-    hud.nested_type_selected.connect(func(type): _nested_type = type)
+    hud.grid_selected.connect(_select_grid)
+    hud.nested_type_selected.connect(_select_type)
     hud.nested_requested.connect(_toggle_nested)
-    board_view.crop_confirmed.connect(_enter_nested)
-    board_view.crop_cancelled.connect(_cancel_crop)
+    board_view.crop_confirmed.connect(func(origin):
+        if _mode == HUD.Mode.CROP:
+            _enter_nested(origin))
+    board_view.crop_cancelled.connect(func():
+        if _mode == HUD.Mode.CROP:
+            _cancel_crop())
     timer.timeout.connect(_on_tick_timeout)
     _refresh()
+
+
+func _select_grid(n: int) -> void:
+    if _mode == HUD.Mode.REGULAR and _nested_type == HUD.NestedType.SLOW:
+        _grid_n = n
+
+
+func _select_type(type: int) -> void:
+    if _mode == HUD.Mode.REGULAR:
+        _nested_type = type
 
 
 func _toggle_nested() -> void:
@@ -53,7 +67,9 @@ func _toggle_nested() -> void:
         _leave_nested()
     elif _mode == HUD.Mode.REGULAR:
         var cells := model.get_live_cells()
-        if NestedPattern.bounds_fit(cells, _grid_n):
+        if _nested_type == HUD.NestedType.FAST:
+            _enter_nested(Vector2i.ZERO)
+        elif NestedPattern.bounds_fit(cells, _grid_n):
             _enter_nested(NestedPattern.centered_origin(cells, _grid_n))
         else:
             _mode = HUD.Mode.CROP
@@ -68,31 +84,35 @@ func _cancel_crop() -> void:
 
 
 func _enter_nested(origin: Vector2i) -> void:
+    if _mode != HUD.Mode.REGULAR and _mode != HUD.Mode.CROP:
+        return
     _mode = HUD.Mode.ENTERING
     _refresh()
-    var bits := NestedPattern.clip_to_meta_bits(model.get_live_cells(), origin, _grid_n)
+    var cells := model.get_live_cells()
     var direction := model.get_play_mode()
     var renderer := NestedRenderer.new()
     if _nested_type == HUD.NestedType.FAST:
-        if not renderer.set_meta_bits(bits, _grid_n):
+        if not renderer.set_meta_cells(cells):
             _cancel_crop()
             hud.show_nested_error()
             return
         _fast = NestedFastModel.new()
-        _fast.load_bits(bits, _grid_n)
+        _fast.load_cells(cells)
+        origin = renderer.first
         if direction == LifeModel.PlayMode.FORWARD:
             _fast.start_forward()
         elif direction == LifeModel.PlayMode.BACKWARD:
             var past: Array[Array] = []
             for i in model.generation():
-                past.append(NestedPattern.clip_to_meta_bits(model.cells_at_generation(i), origin, _grid_n))
+                past.append(model.cells_at_generation(i))
             _fast.resume_reverse(past)
-    elif not _load_slow(bits, renderer):
+    elif not _load_slow(NestedPattern.clip_to_meta_bits(cells, origin, _grid_n), renderer):
         _cancel_crop()
         hud.show_nested_error()
         return
     model.stop()
-    await board_view.enter_nested(renderer, NestedEngine.field_info_for_grid(_grid_n), origin, hud.panel_right())
+    var info := {} if _fast != null else _engine.get_field_info()
+    await board_view.enter_nested(renderer, info, origin, hud.panel_right())
     _mode = HUD.Mode.NESTED
     if _fast != null:
         _fast.changed.connect(_refresh_fast)
@@ -116,7 +136,7 @@ func _load_slow(bits: Array[bool], renderer: NestedRenderer) -> bool:
 
 
 func _refresh_fast() -> void:
-    if not board_view.update_nested_meta(_fast.get_bits(), _grid_n):
+    if not board_view.update_nested_meta(_fast.get_cells()):
         _nested_error()
         return
     hud.update_nested_fast(_fast.get_play_mode(), _fast.generation(), _fast.can_step_backward())
@@ -221,18 +241,39 @@ func regular_cells(bits: Array[bool]) -> Array[Vector2i]:
     return cells
 
 
+# Recenter the independent snapshot in place and return its new top-left
+# corner for the exit dissolve. Use scalar differences for wide spans.
+func center_fast_cells(cells: Array[Vector2i]) -> Vector2i:
+    if cells.is_empty():
+        return Vector2i.ZERO
+    var first := cells[0]
+    var last := first
+    for cell in cells:
+        first = first.min(cell)
+        last = last.max(cell)
+    var origin := Vector2i(-((last.x - first.x + 1) / 2), -((last.y - first.y + 1) / 2))
+    for i in cells.size():
+        cells[i] = Vector2i(cells[i].x - first.x + origin.x, cells[i].y - first.y + origin.y)
+    return origin
+
+
 func _leave_nested() -> void:
     _mode = HUD.Mode.EXITING
     _nested_playing = false
-    # Cancellation resets the display, so copy the last complete step first.
-    var bits := _fast.get_bits() if _fast != null else _engine.get_meta_bits()
-    _fast = null
-    model.load_pattern(regular_cells(bits))
-    if _engine != null:
+    var origin: Vector2i
+    if _fast != null:
+        var cells := _fast.get_cells()
+        origin = center_fast_cells(cells)
+        _fast = null
+        model.load_pattern(cells)
+    else:
+        # Cancellation resets the display, so copy the last complete step first.
+        origin = NestedPattern.crop_origin_for_center(Vector2i.ZERO, _grid_n)
+        model.load_pattern(regular_cells(_engine.get_meta_bits()))
         _engine.cancel()
         _engine.queue_free()
         _engine = null
-    await board_view.leave_nested(NestedPattern.crop_origin_for_center(Vector2i.ZERO, _grid_n))
+    await board_view.leave_nested(origin)
     _mode = HUD.Mode.REGULAR
     _refresh()
 

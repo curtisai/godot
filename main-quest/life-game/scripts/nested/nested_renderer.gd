@@ -6,9 +6,11 @@ const EngineField = preload("res://scripts/nested/nested_engine.gd")
 var _rd: RenderingDevice
 var _density_pipeline: RID
 var _density_set: RID
-var _translate_pipeline: RID
-var _translate_set: RID
-var _meta: Array[bool] = []
+var _fast := false
+var _meta: Array[Vector2i] = []
+var _mask: RID
+var first := Vector2i.ZERO
+var last := Vector2i.ZERO
 var _view_pipeline: RID
 var _view_shader: RID
 var _field: RID
@@ -22,65 +24,37 @@ var _texture: ImageTexture
 var _last_ms := 0.0
 
 
-func set_meta_bits(bits: Array[bool], grid_n: int) -> bool:
-	if grid_n < 1 or grid_n > 8 or bits.size() != grid_n * grid_n:
+func set_meta_cells(cells: Array[Vector2i]) -> bool:
+	if not _fast and not _cache_tiles():
 		return false
-	if bits == _meta:
-		return true
-	if bits.size() != _meta.size():
-		var side := grid_n * EngineField.PITCH + 2 * EngineField.PAD
-		var zeros := PackedByteArray()
-		if zeros.resize(side * side >> 3) != OK or not _setup(zeros, side):
-			return false
-		if not _cache_tiles():
-			_release()
-			return false
-	# Two 64-bit masks cover all presets. Refresh neighboring tiles too:
-	# the RLE patterns can extend five cells past their nominal edges.
-	var params := PackedInt32Array([grid_n, _levels[0].y >> 5, EngineField.PAD,
-		EngineField.OVERHANG, 0, 0, 0, 0])
-	for i in bits.size():
-		if bits[i]:
-			params[4 + (i >> 5)] |= 1 << (i & 31)
-		if _meta.is_empty() or bits[i] != _meta[i]:
-			var x := i % grid_n
-			var y := i / grid_n
-			for row in range(maxi(0, y - 1), mini(grid_n, y + 2)):
-				for col in range(maxi(0, x - 1), mini(grid_n, x + 2)):
-					var j := row * grid_n + col
-					params[6 + (j >> 5)] |= 1 << (j & 31)
-	var list := _rd.compute_list_begin()
-	_rd.compute_list_bind_compute_pipeline(list, _translate_pipeline)
-	_rd.compute_list_bind_uniform_set(list, _translate_set, 0)
-	_rd.compute_list_set_push_constant(list, params.to_byte_array(), params.size() * 4)
-	_rd.compute_list_dispatch(list, 1, EngineField.PITCH, bits.size())
-	_rd.compute_list_add_barrier(list)
-	_build_density(list)
-	_meta = bits.duplicate()
+	_meta = cells.duplicate()
+	first = Vector2i.ZERO if cells.is_empty() else cells[0]
+	last = first
+	for cell in cells:
+		first = first.min(cell)
+		last = last.max(cell)
 	return true
 
 
 func _cache_tiles() -> bool:
-	var shader := _compile("res://scripts/nested/nested_translate.glsl")
-	if not shader.is_valid():
-		return false
-	_translate_pipeline = _track(_rd.compute_pipeline_create(shader))
-	var width := EngineField.PITCH + 64
-	var height := EngineField.PITCH + 2 * EngineField.OVERHANG
+	# Both RLEs have identical overhangs. Wrapping those five rows/columns
+	# ORs in exactly the neighboring bits, regardless of the neighbor's state.
+	# Place OFF and ON side by side in the top half of a square pyramid.
+	const P := EngineField.PITCH
 	var packed := PackedByteArray()
-	packed.resize(width * height * 2 >> 3)
+	packed.resize(4 * P * P >> 3)
 	for bank in 2:
 		var cells := EngineField.tile(bank == 1)
 		if cells.is_empty():
 			return false
 		for cell in cells:
-			var x := cell.x + 32 - EngineField.OVERHANG
-			packed[((cell.y + bank * height) * width + x) >> 3] |= 1 << (x & 7)
-	var tiles := _track(_rd.storage_buffer_create(packed.size(), packed))
-	if not tiles.is_valid() or not _translate_pipeline.is_valid():
+			var x := posmod(cell.x - EngineField.OVERHANG, P) + bank * P
+			var y := posmod(cell.y - EngineField.OVERHANG, P)
+			packed[(y * 2 * P + x) >> 3] |= 1 << (x & 7)
+	if not _setup(packed, 2 * P, true):
 		return false
-	_translate_set = _track(_bind(shader, [tiles, _field]))
-	return _translate_set.is_valid()
+	_build_density(_rd.compute_list_begin())
+	return true
 
 
 func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
@@ -89,7 +63,7 @@ func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
 			or packed_bytes.size() != (side * side) >> 3:
 		return false
 	# Consecutive genuine snapshots share pipelines, storage and viewport.
-	if _rd != null and _meta.is_empty() and _levels[0].y == side:
+	if _rd != null and not _fast and _levels[0].y == side:
 		if _rd.buffer_update(_field, 0, packed_bytes.size(), packed_bytes) != OK:
 			return false
 	elif not _setup(packed_bytes, side):
@@ -98,13 +72,14 @@ func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
 	return true
 
 
-func _setup(packed_bytes: PackedByteArray, side: int) -> bool:
+func _setup(packed_bytes: PackedByteArray, side: int, fast := false) -> bool:
 	_release()
 	_rd = RenderingServer.create_local_rendering_device()
 	if _rd == null:
 		return false
 	var density_shader := _compile("res://scripts/nested/nested_density.glsl")
-	_view_shader = _compile("res://scripts/nested/nested_view.glsl")
+	_fast = fast
+	_view_shader = _compile("res://scripts/nested/nested_translate.glsl" if fast else "res://scripts/nested/nested_view.glsl")
 	if not density_shader.is_valid() or not _view_shader.is_valid():
 		_release()
 		return false
@@ -152,6 +127,32 @@ func _build_density(list: int) -> void:
 	_rd.sync()
 
 
+# A one-tile halo supplies bilinear samples across seams. Below two
+# pixels per tile, crossfade to live points so sparse outliers stay visible.
+func _project(view: ViewState, size: Vector2i) -> PackedByteArray:
+	var left := view.left_column()
+	var top := view.top_row()
+	var extent := Vector2i((Vector2(size) / maxf(view.zoom, 1.0)).ceil()) + Vector2i.ONE * 3
+	var points := (extent.x * extent.y + 31) >> 5 if view.zoom >= 1 else 0
+	var bits := PackedInt32Array()
+	bits.resize(points + (((size.x * size.y + 31) >> 5) if view.zoom < 2 else 0))
+	for cell in _meta:
+		if view.zoom >= 1:
+			var x := cell.x - left + 1
+			var y := cell.y - top + 1
+			if x >= 0 and y >= 0 and x < extent.x and y < extent.y:
+				var i := y * extent.x + x
+				bits[i >> 5] |= 1 << (i & 31)
+		if view.zoom < 2:
+			var p := view.cell_top_left_screen(cell) + Vector2.ONE * (view.zoom / 2)
+			if Rect2(Vector2.ZERO, Vector2(size)).has_point(p):
+				var i := floori(p.y) * size.x + floori(p.x)
+				bits[points + (i >> 5)] |= 1 << (i & 31)
+	if _rd.buffer_update(_mask, 0, bits.size() * 4, bits.to_byte_array()) != OK:
+		return PackedByteArray()
+	return PackedInt32Array([extent.x, points]).to_byte_array()
+
+
 func render_view(view: ViewState, viewport_size: Vector2) -> Texture2D:
 	var start := Time.get_ticks_usec()
 	var size := Vector2i(viewport_size.ceil())
@@ -162,18 +163,34 @@ func render_view(view: ViewState, viewport_size: Vector2) -> Texture2D:
 		_pixels = _rd.storage_buffer_create(size.x * size.y * 4)
 		if not _pixels.is_valid():
 			return null
-		_view_set = _bind(_view_shader, [_field, _counts, _pixels])
+		var buffers: Array[RID] = [_field, _counts, _pixels]
+		if _fast:
+			_mask = _rd.storage_buffer_create(((size.x + 3) * (size.y + 3) + 31) / 32 * 8)
+			if not _mask.is_valid():
+				_free_view()
+				return null
+			buffers.append(_mask)
+		_view_set = _bind(_view_shader, buffers)
 		if not _view_set.is_valid():
 			_free_view()
 			return null
 		_size = size
-	var lod := clampf(-log(view.zoom) / log(2.0), 0, _levels.size() - 1)
-	var k := mini(floori(lod), _levels.size() - 2)
+	var zoom := view.zoom / EngineField.PITCH if _fast else view.zoom
+	# Stop at one sample per tile, before the atlas banks merge.
+	var max_level := _levels.size() - (2 if _fast else 1)
+	var lod := clampf(-log(zoom) / log(2.0), 0, max_level)
+	var k := mini(floori(lod), max_level - 1)
 	var fine := _levels[k]
 	var coarse := _levels[k + 1]
 	var params := PackedInt32Array([size.x, size.y, _levels[0].y, 1 << k,
 		fine.x, fine.y, coarse.x, coarse.y]).to_byte_array()
-	params.append_array(PackedFloat32Array([view.pan.x, view.pan.y, view.zoom, lod - k]).to_byte_array())
+	var pan := view.corner_offset() if _fast else view.pan
+	params.append_array(PackedFloat32Array([pan.x, pan.y, zoom, lod - k]).to_byte_array())
+	if _fast:
+		var projection := _project(view, size)
+		if projection.is_empty():
+			return null
+		params.append_array(projection)
 	var list := _rd.compute_list_begin()
 	_rd.compute_list_bind_compute_pipeline(list, _view_pipeline)
 	_rd.compute_list_bind_uniform_set(list, _view_set, 0)
@@ -227,6 +244,9 @@ func _bind(shader: RID, buffers: Array[RID]) -> RID:
 func _free_view() -> void:
 	if _view_set.is_valid():
 		_rd.free_rid(_view_set)
+	if _mask.is_valid():
+		_rd.free_rid(_mask)
+	_mask = RID()
 	if _pixels.is_valid():
 		_rd.free_rid(_pixels)
 	_view_set = RID()
@@ -236,6 +256,7 @@ func _free_view() -> void:
 
 
 func _release() -> void:
+	_fast = false
 	_meta.clear()
 	if _rd == null:
 		return
@@ -253,6 +274,8 @@ static func _destroy(device: RenderingDevice, resources: Array[RID]) -> void:
 func _notification(what: int) -> void:
 	# At refcount zero Godot can no longer call methods on self.
 	if what == NOTIFICATION_PREDELETE and _rd != null:
+		if _mask.is_valid():
+			_resources.append(_mask)
 		if _pixels.is_valid():
 			_resources.append(_pixels)
 		if _view_set.is_valid():

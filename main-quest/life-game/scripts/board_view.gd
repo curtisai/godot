@@ -18,6 +18,7 @@ extends Node2D
 const ViewState = preload("res://scripts/view_state.gd")
 const NestedPattern = preload("res://scripts/nested/nested_pattern.gd")
 const NestedRenderer = preload("res://scripts/nested/nested_renderer.gd")
+const NestedEngine = preload("res://scripts/nested/nested_engine.gd")
 
 const CLICK_MAX_DISTANCE := 5.0
 const KEY_PAN_SPEED := 400.0
@@ -364,7 +365,17 @@ func view_center_cell() -> Vector2i:
 func _fit_field(camera: ViewState) -> void:
 	var size := get_viewport_rect().size
 	var inset := _panel_right if size.x > _panel_right + 200 else 0.0
-	camera.fit_rect(Rect2(Vector2.ZERO, _field_size), size - Vector2(inset, 0), FIT_MARGIN)
+	size.x -= inset
+	if _pitch == 1:
+		# Fast camera units are whole tiles. Never multiply a signed world
+		# coordinate by 2048; only the shader needs local microcell offsets.
+		camera.min_zoom = 1e-9
+		camera.max_zoom = ViewState.MAX_ZOOM * NestedEngine.PITCH
+		var a := _renderer.first
+		var b := _renderer.last
+		camera.fit_bounds(a.x, a.y, b.x - a.x + 1, b.y - a.y + 1, size, FIT_MARGIN)
+	else:
+		camera.fit_rect(Rect2(Vector2.ZERO, _field_size), size, FIT_MARGIN)
 	camera.pan_by_screen_delta(Vector2(inset, 0))
 
 
@@ -373,11 +384,16 @@ func enter_nested(renderer: NestedRenderer, info: Dictionary, origin: Vector2i, 
 	_frozen_crop = crop_rect()
 	_transition = true
 	_renderer = renderer
-	_pitch = info.pitch
-	_first_tile = info.field_bounds.position
-	_field_size = Vector2(info.padded_size)
+	if info.is_empty():
+		_pitch = 1
+		_first_tile = renderer.first
+	else:
+		_pitch = info.pitch
+		_first_tile = info.field_bounds.position
+		_field_size = Vector2(info.padded_size)
 	_panel_right = panel_right
 	_field_view = ViewState.new()
+	_fit_field(_field_view)
 	await _blend_views(origin, true)
 	_crop_n = 0
 	view = _field_view
@@ -385,9 +401,10 @@ func enter_nested(renderer: NestedRenderer, info: Dictionary, origin: Vector2i, 
 	_apply_view()
 
 
-func update_nested_meta(bits: Array[bool], n: int) -> bool:
-	if not _renderer.set_meta_bits(bits, n):
+func update_nested_meta(cells: Array[Vector2i]) -> bool:
+	if not _renderer.set_meta_cells(cells):
 		return false
+	_first_tile = _renderer.first
 	queue_redraw()
 	return true
 
@@ -408,16 +425,23 @@ func leave_nested(origin: Vector2i) -> void:
 	_fit_field(fit)
 	var start_zoom := view.zoom
 	var center := get_viewport_rect().size * 0.5
-	var focus := view.screen_to_world(center)
-	var target := fit.world_to_screen(focus)
-	if not is_equal_approx(start_zoom, fit.zoom) or not view.pan.is_equal_approx(fit.pan):
+	var focus := view.cell_at_screen(center)
+	var start := view.cell_top_left_screen(focus)
+	var target := fit.cell_top_left_screen(focus)
+	if not is_equal_approx(start_zoom, fit.zoom) or not start.is_equal_approx(target):
 		var pull_back := func(t: float):
 			view.zoom = exp(lerpf(log(start_zoom), log(fit.zoom), t))
-			view.pan = center.lerp(target, t) - focus * view.zoom
+			view.place_cell(focus, start.lerp(target, t))
 			_apply_view()
 		await create_tween().tween_method(pull_back, 0.0, 1.0, 0.4).set_trans(Tween.TRANS_SINE).finished
 	view = ViewState.new()
 	view.pan = get_viewport_rect().size * 0.5
+	if _pitch == 1 and fit.zoom < view.zoom:
+		# Keep widely separated islands framed after recentering. The regular
+		# camera retains its usual zoom limits and pixels-per-cell units.
+		view.zoom = maxf(view.min_zoom, fit.zoom)
+		if view.zoom == fit.zoom:
+			view.place_cell(origin, fit.cell_top_left_screen(_first_tile))
 	await _blend_views(origin, false)
 	_renderer = null
 	_field_view = null

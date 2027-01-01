@@ -65,6 +65,9 @@ func _test_nested_ui() -> void:
     var board = game.board_view
     check(hud.has_signal("nested_requested") and hud.has_signal("grid_selected"), "nested HUD signals")
     check(hud._grid.get_selected_id() == 8 and hud._grid.disabled, "Fast disables default grid of 8")
+    hud._grid.select(0)
+    hud._grid.item_selected.emit(0)
+    check(hud._grid.get_selected_id() == 8 and game._grid_n == 8, "Fast ignores grid changes")
     hud._nested_type_selector.select(1)
     hud._nested_type_selector.item_selected.emit(1)
     check(not hud._grid.disabled, "Slow-motion enables crop grid")
@@ -77,6 +80,9 @@ func _test_nested_ui() -> void:
     game.model.start_forward()
     hud._nested_button.pressed.emit()
     check(game.timer.is_stopped() and hud._grid.disabled and not hud._speed_slider.editable, "crop freezes playback and locks grid")
+    hud._grid.select(0)
+    hud._grid.item_selected.emit(0)
+    check(hud._grid.get_selected_id() == 6 and game._grid_n == 6, "crop preserves Slow grid")
     var motion := InputEventMouseMotion.new()
     motion.position = board.view.cell_top_left_screen(Vector2i(-1,2)) + Vector2.ONE
     board._unhandled_input(motion)
@@ -98,6 +104,11 @@ func _test_nested_ui() -> void:
         check(not hud._grid.disabled and not hud._start_button.disabled and hud._speed_slider.editable, "unavailable GPU unlocks controls")
         check(game.model.generation() == 1 and game.model.history_length() == 2, "failed crop entry never edits")
     check_set_eq(game.regular_cells(_meta_bits(6, [0,14,35])), [Vector2i(-3,-3), Vector2i(-1,-1), Vector2i(2,2)], "return centers latest six-grid around origin")
+    var sparse: Array[Vector2i] = [Vector2i(-20000001,30000000), Vector2i(-19999980,29999990)]
+    check(game.center_fast_cells(sparse) == Vector2i(-11,-5), "Fast exit alignment")
+    check_set_eq(sparse, [Vector2i(-11,5), Vector2i(10,-5)], "Fast centers latest sparse cells")
+    sparse.clear()
+    check(game.center_fast_cells(sparse) == Vector2i.ZERO, "empty Fast exit")
     game.free()
 
 func _sets_equal(a: Array, b: Array) -> bool:

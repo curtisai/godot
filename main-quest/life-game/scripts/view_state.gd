@@ -16,6 +16,8 @@ const MAX_ZOOM := 128.0
 const DEFAULT_ZOOM := 32.0
 
 var zoom: float = DEFAULT_ZOOM
+var min_zoom := MIN_ZOOM
+var max_zoom := MAX_ZOOM
 
 # Store pan as two full-precision scalar floats (64-bit in GDScript) rather
 # than inside a Vector2 (32-bit components). At extreme zoom-out a far cell can
@@ -55,6 +57,20 @@ func cell_at_screen(screen: Vector2) -> Vector2i:
 	return Vector2i(floori(world_x), floori(world_y))
 
 
+# The viewport corner can fall outside Vector2i even with a visible live
+# cell in range. Keep the projection origin in 64-bit scalar coordinates.
+func left_column() -> int:
+	return floori(-_pan_x / zoom)
+
+
+func top_row() -> int:
+	return floori(-_pan_y / zoom)
+
+
+func corner_offset() -> Vector2:
+	return Vector2(_pan_x + left_column() * zoom, _pan_y + top_row() * zoom)
+
+
 func pan_by_screen_delta(delta: Vector2) -> void:
 	_pan_x += delta.x
 	_pan_y += delta.y
@@ -72,7 +88,7 @@ func place_cell(cell: Vector2i, screen: Vector2) -> void:
 func zoom_at(screen_point: Vector2, factor: float) -> void:
 	var anchor_world_x := (float(screen_point.x) - _pan_x) / zoom
 	var anchor_world_y := (float(screen_point.y) - _pan_y) / zoom
-	zoom = clampf(zoom * factor, MIN_ZOOM, MAX_ZOOM)
+	zoom = clampf(zoom * factor, min_zoom, max_zoom)
 	_pan_x = float(screen_point.x) - anchor_world_x * zoom
 	_pan_y = float(screen_point.y) - anchor_world_y * zoom
 
@@ -98,7 +114,7 @@ func fit_bounds(min_x: float, min_y: float, width: float, height: float, viewpor
 	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
 		return
 	var fit_zoom: float = min(float(viewport_size.x) / width, float(viewport_size.y) / height) * margin
-	zoom = clampf(fit_zoom, MIN_ZOOM, MAX_ZOOM)
+	zoom = clampf(fit_zoom, min_zoom, max_zoom)
 	var center_x := min_x + width * 0.5
 	var center_y := min_y + height * 0.5
 	_pan_x = float(viewport_size.x) * 0.5 - center_x * zoom

@@ -59,6 +59,7 @@ func _round_trip(index: int) -> void:
 	game.model.step_forward()
 	hud._nested_button.pressed.emit()
 	if index == 0:
+		_locked(n)
 		var pos: Vector2 = board.view.cell_top_left_screen(Vector2i.ONE) + Vector2.ONE
 		_mouse(MOUSE_BUTTON_RIGHT, pos, true)
 		_check(game.model.generation() == 1 and not hud._grid.disabled, "right click cancels")
@@ -71,6 +72,7 @@ func _round_trip(index: int) -> void:
 		enter.pressed = true
 		board._unhandled_input(enter)
 	_check(hud._nested_button.disabled and hud._view_all_button.disabled, "entry locked")
+	_locked(n)
 	await create_timer(0.4).timeout
 	_check(board._field_alpha > 0 and board._field_alpha < 1, "entry blends both views")
 	_check(is_equal_approx(board.view.zoom, board._field_view.zoom * 2048), "regular square spans one metapixel")
@@ -78,6 +80,7 @@ func _round_trip(index: int) -> void:
 	_check(hud._nested_button.text == "Exit Nested" and not hud._nested_button.disabled, "entry finished")
 	if failed:
 		return
+	_locked(n)
 	_check(hud._grid.disabled and not hud._speed_slider.editable and hud._pattern_buttons[0].disabled
 		and not hud._start_button.disabled and not hud._reset_button.disabled and not hud._view_all_button.disabled, "nested controls")
 	var center: Vector2 = board.view.world_to_screen(Vector2.ONE * (1024 * n + 64))
@@ -122,9 +125,16 @@ func _round_trip(index: int) -> void:
 		hud._view_all_button.pressed.emit()
 	hud._nested_button.pressed.emit()
 	_check(hud._nested_button.disabled and hud._grid.disabled, "exit locked")
+	_locked(n)
 	await create_timer(0.6 if index == 1 else 0.85).timeout
 	_check(board._field_alpha < 1 and hud._start_button.disabled, "exit fades to locked regular view")
 	await create_timer(0.6).timeout
 	_check(not hud._grid.disabled and hud._grid.get_selected_id() == n and not hud._start_button.disabled, "regular controls restored")
 	_check(game.model.generation() == 0 and game.model.history_length() == 1, "fresh history")
 	_check(game.model.get_live_cells() == [Vector2i(-1,-1), Vector2i(0,-1), Vector2i(-1,0), Vector2i.ZERO], "only centered block survives")
+
+
+func _locked(n: int) -> void:
+	hud.nested_type_selected.emit(0)
+	hud.grid_selected.emit(6 if n == 4 else 4)
+	_check(game._nested_type == 1 and game._grid_n == n, "Slow rejects direct switch and grid change")

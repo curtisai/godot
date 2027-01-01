@@ -1,9 +1,11 @@
 extends Node
 
 signal progress(micro_done: int, micro_total: int)
+signal sub_tick_completed(micro_generation: int)
 signal priming_completed()
 signal meta_step_completed(bits: Array[bool])
 signal job_cancelled()
+signal decode_failed()
 
 const Pattern = preload("res://scripts/nested/nested_pattern.gd")
 const GENS_PER_META_GEN := 35328
@@ -14,7 +16,7 @@ const OVERHANG := 5
 const CENTER_MIN := 768
 const CENTER_SIZE := 512
 
-enum Job { IDLE, PRIME, STEP }
+enum Job { IDLE, PRIME, STEP, MICRO }
 
 var auto_process := true
 var _job := Job.IDLE
@@ -108,12 +110,18 @@ func get_packed_field_copy() -> PackedByteArray:
 
 func start_priming() -> void:
 	if not _primed:
-		_start(Job.PRIME, GENS_PER_META_GEN)
+		_start(Job.PRIME, GENS_PER_META_GEN - _generation)
 
 
 func start_step_meta() -> void:
 	# The raw OTCA templates need one period to prime communication.
-	_start(Job.STEP, GENS_PER_META_GEN if _primed else 2 * GENS_PER_META_GEN)
+	var remaining := GENS_PER_META_GEN - _generation % GENS_PER_META_GEN
+	_start(Job.STEP, remaining if _primed else remaining + GENS_PER_META_GEN)
+
+
+func start_micro_step(count: int = 1) -> void:
+	if count > 0:
+		_start(Job.MICRO, count)
 
 
 func _start(job: Job, total: int) -> void:
@@ -164,31 +172,46 @@ func _process(_delta: float) -> void:
 func process_chunk() -> void:
 	if not is_busy() or _paused or _done == _total:
 		return
-	var count := mini(CHUNK, _total - _done)
+	var micro := _job == Job.MICRO
+	var count := 1 if micro else mini(CHUNK, _total - _done)
 	_dispatch(count)
 	_generation += count
 	_done += count
 	progress.emit(_done, _total)
 	# A progress listener can cancel or reset synchronously.
-	if not is_busy() or _done != _total:
+	if not is_busy() or _done == 0:
 		return
-	var completed := _job
-	_job = Job.IDLE
-	_paused = false
-	_primed = true
-	if completed == Job.PRIME:
-		priming_completed.emit()
+	if _done == _total:
+		_job = Job.IDLE
+		_paused = false
+	elif not micro:
 		return
+	var generation := _generation
+	if _generation % GENS_PER_META_GEN == 0:
+		_complete_period()
+	if micro and _generation == generation:
+		sub_tick_completed.emit(generation)
+
+
+func _complete_period() -> void:
 	var decoded := _decode(_read_current())
 	if decoded.is_empty():
 		push_error("Unrecognized OTCA display at generation %d" % _generation)
+		_job = Job.IDLE
 		reset()
 		job_cancelled.emit()
+		decode_failed.emit()
 		return
-	if decoded != Pattern.next_meta_bits(_display, _n):
+	# The first period synchronizes communication; its display is still gen 0.
+	var first := _generation == GENS_PER_META_GEN
+	if decoded != (_initial if first else Pattern.next_meta_bits(_display, _n)):
 		push_error("OTCA display differs from bounded Life at generation %d" % _generation)
 	_display = decoded
-	meta_step_completed.emit(get_meta_bits())
+	_primed = true
+	if first:
+		priming_completed.emit()
+	else:
+		meta_step_completed.emit(get_meta_bits())
 
 
 func _exit_tree() -> void:

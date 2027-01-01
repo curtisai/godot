@@ -780,12 +780,12 @@ func _test_hud_nested_playback() -> void:
         hud.free()
         return
 
-    hud.update_nested_playback("Nested: priming 42%", 0.42, false, false, false, true)
-    check(hud._state_label.text == "Nested: priming 42%", "nested shows priming status")
-    check(hud._nested_progress.visible and is_equal_approx(hud._nested_progress.value, 42.0), "nested shows percent progress")
-    check(hud._start_button.disabled and hud._stop_button.disabled and hud._step_forward_button.disabled, "priming locks playback")
-    check(not hud._reset_button.disabled and not hud._view_all_button.disabled, "priming allows reset and view all")
-    check(not hud._nested_button.disabled and hud._nested_button.text == "Exit Nested", "priming allows exit")
+    hud.update_nested_playback("sub-tick 1 / 35,328", 1.0 / 35328, false, false, false, true, 2)
+    check(hud._state_label.text == "sub-tick 1 / 35,328" and hud._generation_label.text == "Slow-motion · meta-gen 2", "slow status")
+    check(hud._nested_progress.visible and is_equal_approx(hud._nested_progress.value, 100.0 / 35328), "first sub-tick progress")
+    check(hud._start_button.disabled and hud._stop_button.disabled and hud._step_forward_button.disabled, "single step locks playback")
+    check(not hud._reset_button.disabled and not hud._view_all_button.disabled, "single step allows reset and view all")
+    check(not hud._nested_button.disabled and hud._nested_button.text == "Exit Nested", "single step allows exit")
 
     hud.update_nested_playback("Nested: ready", 1.0, true, false, true, true)
     check(not hud._start_button.disabled and hud._stop_button.disabled and not hud._step_forward_button.disabled, "ready allows start and step")

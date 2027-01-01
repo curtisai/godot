@@ -170,6 +170,19 @@ func _jobs() -> void:
 	engine.job_cancelled.connect(func(): engine.start_step_meta(), CONNECT_ONE_SHOT)
 	_check(engine.load_meta_bits(initial, 1), "replace active field")
 	_check(not engine.is_busy() and engine.get_meta_bits() == [false], "replacement starts idle")
+	engine.progress.disconnect(_progress)
+	var ticks := []
+	engine.sub_tick_completed.connect(func(gen): ticks.append(gen))
+	engine.start_micro_step(3)
+	engine.process_chunk()
+	engine.pause()
+	engine.process_chunk()
+	_check(ticks == [1] and engine.is_paused(), "micro job pauses after one tick")
+	engine.resume()
+	engine.process_chunk()
+	engine.process_chunk()
+	_check(ticks == [1, 2, 3] and not engine.is_busy() and not engine.is_primed(), "micro job completion")
+	engine.progress.connect(_progress)
 
 
 func _blinker(n: int) -> void:

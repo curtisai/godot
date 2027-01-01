@@ -80,7 +80,8 @@ func _ready() -> void:
 	vbox.add_child(_state_label)
 
 	_nested_progress = ProgressBar.new()
-	_nested_progress.show_percentage = false # The status already includes the percentage.
+	_nested_progress.show_percentage = false
+	_nested_progress.step = 0.0
 	_nested_progress.custom_minimum_size.y = 10
 	_nested_progress.hide()
 	vbox.add_child(_nested_progress)
@@ -234,8 +235,8 @@ func _update_timeline(play_mode: int, can_step_backward: bool, mode: Mode) -> vo
 
 # Slow-motion has no timeline history. The controller supplies progress and actions.
 func update_nested_playback(status_text: String, progress_ratio: float, can_start: bool,
-		can_stop: bool, can_step_forward: bool, can_reset: bool) -> void:
-	_generation_label.text = "Nested Life"
+		can_stop: bool, can_step_forward: bool, can_reset: bool, meta_generation: int = 0) -> void:
+	_generation_label.text = "Slow-motion · meta-gen %d" % meta_generation
 	_state_label.text = status_text
 	_nested_progress.value = progress_ratio * 100.0
 	_nested_progress.show()

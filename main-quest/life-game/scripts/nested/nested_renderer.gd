@@ -88,7 +88,11 @@ func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
 	if side <= 0 or side % 32 != 0 or field_info.get("words_x") != side >> 5 \
 			or packed_bytes.size() != (side * side) >> 3:
 		return false
-	if not _setup(packed_bytes, side):
+	# Consecutive genuine snapshots share pipelines, storage and viewport.
+	if _rd != null and _meta.is_empty() and _levels[0].y == side:
+		if _rd.buffer_update(_field, 0, packed_bytes.size(), packed_bytes) != OK:
+			return false
+	elif not _setup(packed_bytes, side):
 		return false
 	_build_density(_rd.compute_list_begin())
 	return true

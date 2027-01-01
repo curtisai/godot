@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://bo77o7x6ax1mh"
+path="res://.godot/imported/life_step_tiled.glsl-6784855dd3c2ae5d7cd7846735073a3a.res"
+
+[deps]
+
+source_file="res://scripts/nested/life_step_tiled.glsl"
+dest_files=["res://.godot/imported/life_step_tiled.glsl-6784855dd3c2ae5d7cd7846735073a3a.res"]
+
+[params]
+

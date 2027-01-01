@@ -1,0 +1,341 @@
+extends Node
+
+signal progress(micro_done: int, micro_total: int)
+signal priming_completed()
+signal meta_step_completed(bits: Array[bool])
+signal job_cancelled()
+
+const Pattern = preload("res://scripts/nested/nested_pattern.gd")
+const GENS_PER_META_GEN := 35328
+const CHUNK := 64
+const PITCH := 2048
+const PAD := 64
+const OVERHANG := 5
+const CENTER_MIN := 768
+const CENTER_SIZE := 512
+
+enum Job { IDLE, PRIME, STEP }
+
+var auto_process := true
+var _job := Job.IDLE
+var _releasing := false
+var _paused := false
+var _primed := false
+var _generation := 0
+var _done := 0
+var _total := 0
+var _initial: Array[bool] = []
+var _display: Array[bool] = []
+var _n := 0
+var _side := 0
+var _field := PackedByteArray()
+var _on := PackedByteArray()
+var _off := PackedByteArray()
+
+var _rd: RenderingDevice
+var _shader: RID
+var _pipeline: RID
+var _params: RID
+var _buffers: Array[RID] = []
+var _sets: Array[RID] = []
+var _current := 0
+var _groups: Vector2i
+
+
+func load_meta_bits(initial_bits: Array[bool], grid_n: int = Pattern.NESTED_DEFAULT_N) -> bool:
+	# Buffer sizes are unsigned 32-bit byte counts in RenderingDevice.
+	if _releasing or grid_n <= 0 or grid_n > 90 or initial_bits.size() != grid_n * grid_n:
+		return false
+	_release()
+	_initial.clear()
+	_display.clear()
+	_n = grid_n
+	_side = PITCH * _n + 2 * PAD
+	if not _build_field(initial_bits) or not _upload():
+		_field.clear()
+		return false
+	_initial = initial_bits.duplicate()
+	_display = _initial.duplicate()
+	return true
+
+
+func is_busy() -> bool:
+	return _job != Job.IDLE
+
+
+func is_paused() -> bool:
+	return _paused
+
+
+func is_primed() -> bool:
+	return _primed
+
+
+func get_micro_generation() -> int:
+	return _generation
+
+
+func get_meta_bits() -> Array[bool]:
+	return _display.duplicate()
+
+
+func start_priming() -> void:
+	if not _primed:
+		_start(Job.PRIME, GENS_PER_META_GEN)
+
+
+func start_step_meta() -> void:
+	# The raw OTCA templates need one period to prime communication.
+	_start(Job.STEP, GENS_PER_META_GEN if _primed else 2 * GENS_PER_META_GEN)
+
+
+func _start(job: Job, total: int) -> void:
+	if _releasing:
+		return
+	if is_busy():
+		if _job == job:
+			resume()
+		return
+	if _initial.is_empty() or (_rd == null and not _upload()):
+		return
+	_job = job
+	_done = 0
+	_total = total
+
+
+func pause() -> void:
+	_paused = is_busy()
+
+
+func resume() -> void:
+	_paused = false
+
+
+func cancel() -> void:
+	reset()
+
+
+func reset() -> void:
+	var active := is_busy()
+	# Keep the exact initial host field; re-upload only on the next start.
+	_shutdown_gpu()
+	_job = Job.IDLE
+	_paused = false
+	_primed = false
+	_generation = 0
+	_done = 0
+	_display = _initial.duplicate()
+	if active:
+		job_cancelled.emit()
+
+
+func _process(_delta: float) -> void:
+	if auto_process:
+		process_chunk()
+
+
+func process_chunk() -> void:
+	if not is_busy() or _paused or _done == _total:
+		return
+	var count := mini(CHUNK, _total - _done)
+	_dispatch(count)
+	_generation += count
+	_done += count
+	progress.emit(_done, _total)
+	# A progress listener can cancel or reset synchronously.
+	if not is_busy() or _done != _total:
+		return
+	var completed := _job
+	_job = Job.IDLE
+	_paused = false
+	_primed = true
+	if completed == Job.PRIME:
+		priming_completed.emit()
+		return
+	var decoded := _decode(_read_current())
+	if decoded.is_empty():
+		push_error("Unrecognized OTCA display at generation %d" % _generation)
+		reset()
+		job_cancelled.emit()
+		return
+	if decoded != Pattern.next_meta_bits(_display, _n):
+		push_error("OTCA display differs from bounded Life at generation %d" % _generation)
+	_display = decoded
+	meta_step_completed.emit(get_meta_bits())
+
+
+func _exit_tree() -> void:
+	_release()
+
+
+func _release() -> void:
+	# Synchronous cancellation listeners must not re-upload the old field
+	# while its device is being replaced or the node is leaving the tree.
+	_releasing = true
+	reset()
+	_releasing = false
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_shutdown_gpu()
+
+
+# The two bundled RLE files contain comments followed by runs (no header).
+func _tile(path: String) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var x := 0
+	var y := 0
+	var count := 0
+	for line in FileAccess.get_file_as_string(path).split("\n"):
+		if line.begins_with("#"):
+			continue
+		for ch in line:
+			if ch >= "0" and ch <= "9":
+				count = count * 10 + ch.unicode_at(0) - 48
+				continue
+			var run := maxi(count, 1)
+			match ch:
+				"!":
+					return cells
+				"$":
+					y += run
+					x = 0
+				"o", "b":
+					if ch == "o":
+						for k in run:
+							cells.append(Vector2i(x + k, y))
+					x += run
+				_:
+					continue
+			count = 0
+	return []
+
+
+func _build_field(bits: Array[bool]) -> bool:
+	var on := _tile("res://spike/data/otca_on.rle")
+	var off := _tile("res://spike/data/otca_off.rle")
+	if on.is_empty() or off.is_empty():
+		push_error("Missing or incomplete OTCA templates")
+		return false
+	_field = PackedByteArray()
+	if _field.resize((_side * _side) >> 3) != OK:
+		return false
+	# Derive the ON signature even for a completely dead initial grid.
+	_on = PackedByteArray()
+	_on.resize(CENTER_SIZE * CENTER_SIZE >> 3)
+	_off.resize(_on.size())
+	for cell in on:
+		var local := cell - Vector2i.ONE * (CENTER_MIN + OVERHANG)
+		if local.x >= 0 and local.x < CENTER_SIZE and local.y >= 0 and local.y < CENTER_SIZE:
+			_on[(local.y * CENTER_SIZE + local.x) >> 3] |= 1 << (local.x & 7)
+	for j in _n:
+		for i in _n:
+			var cells := on if bits[j * _n + i] else off
+			var base := Vector2i(i, j) * PITCH + Vector2i.ONE * (PAD - OVERHANG)
+			# OR interior seams. Only outer overhangs belong to absent neighbors.
+			for cell in cells:
+				var x := base.x + cell.x
+				var y := base.y + cell.y
+				if x >= PAD and x < _side - PAD and y >= PAD and y < _side - PAD:
+					_field[(y * _side + x) >> 3] |= 1 << (x & 7)
+	return true
+
+
+func _decode(bytes: PackedByteArray) -> Array[bool]:
+	var bits: Array[bool] = []
+	for j in _n:
+		for i in _n:
+			var x := PAD + PITCH * i + CENTER_MIN
+			var y := PAD + PITCH * j + CENTER_MIN
+			var center := PackedByteArray()
+			for row in CENTER_SIZE:
+				var start := ((y + row) * _side + x) >> 3
+				center.append_array(bytes.slice(start, start + (CENTER_SIZE >> 3)))
+			if center != _off and center != _on:
+				return []
+			bits.append(center == _on)
+	return bits
+
+
+func _upload() -> bool:
+	return _init_gpu(_field, _side >> 5, _side)
+
+
+func _init_gpu(initial: PackedByteArray, words: int, rows: int) -> bool:
+	_rd = RenderingServer.create_local_rendering_device()
+	if _rd == null:
+		printerr("Nested Life requires a local RenderingDevice (windowed Forward+/Mobile).")
+		return false
+	var source := RDShaderSource.new()
+	source.source_compute = FileAccess.get_file_as_string("res://scripts/nested/life_step_tiled.glsl").trim_prefix("#[compute]")
+	var spirv := _rd.shader_compile_spirv_from_source(source)
+	if not spirv.compile_error_compute.is_empty():
+		push_error(spirv.compile_error_compute)
+		_shutdown_gpu()
+		return false
+	_shader = _rd.shader_create_from_spirv(spirv)
+	if _shader.is_valid():
+		_pipeline = _rd.compute_pipeline_create(_shader)
+	if not _pipeline.is_valid() or not _create_buffers(initial, words, rows):
+		push_error("Failed to allocate nested compute resources")
+		_shutdown_gpu()
+		return false
+	return true
+
+
+func _create_buffers(initial: PackedByteArray, words: int, rows: int) -> bool:
+	_current = 0
+	_groups = Vector2i((words + 7) >> 3, (rows + 7) >> 3)
+	_params = _rd.storage_buffer_create(8, PackedInt32Array([words, rows]).to_byte_array())
+	var zeros := PackedByteArray()
+	if not _params.is_valid() or zeros.resize(initial.size()) != OK:
+		return false
+	_buffers = [_rd.storage_buffer_create(initial.size(), initial), _rd.storage_buffer_create(zeros.size(), zeros)]
+	if not _buffers[0].is_valid() or not _buffers[1].is_valid():
+		return false
+	for i in 2:
+		var uniforms: Array[RDUniform] = []
+		for rid in [_buffers[i], _buffers[1 - i], _params]:
+			var uniform := RDUniform.new()
+			uniform.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+			uniform.binding = uniforms.size()
+			uniform.add_id(rid)
+			uniforms.append(uniform)
+		var binding := _rd.uniform_set_create(uniforms, _shader, 0)
+		if not binding.is_valid():
+			return false
+		_sets.append(binding)
+	return true
+
+
+func _dispatch(count: int) -> void:
+	var list := _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(list, _pipeline)
+	for i in count:
+		_rd.compute_list_bind_uniform_set(list, _sets[_current], 0)
+		_rd.compute_list_dispatch(list, _groups.x, _groups.y, 1)
+		_rd.compute_list_add_barrier(list)
+		_current = 1 - _current
+	_rd.compute_list_end()
+	_rd.submit()
+	_rd.sync()
+
+
+func _read_current() -> PackedByteArray:
+	return _rd.buffer_get_data(_buffers[_current])
+
+
+func _shutdown_gpu() -> void:
+	if _rd == null:
+		return
+	for rid in _sets + _buffers + [_params, _pipeline, _shader]:
+		if rid.is_valid():
+			_rd.free_rid(rid)
+	_sets.clear()
+	_buffers.clear()
+	_params = RID()
+	_pipeline = RID()
+	_shader = RID()
+	_rd.free()
+	_rd = null

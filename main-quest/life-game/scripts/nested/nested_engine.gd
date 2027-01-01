@@ -52,8 +52,10 @@ func load_meta_bits(initial_bits: Array[bool], grid_n: int = Pattern.NESTED_DEFA
 	_display.clear()
 	_n = grid_n
 	_side = PITCH * _n + 2 * PAD
-	if not _build_field(initial_bits) or not _upload():
+	if not _build_field(initial_bits):
 		_field.clear()
+		return false
+	if not _upload():
 		return false
 	_initial = initial_bits.duplicate()
 	_display = _initial.duplicate()
@@ -78,6 +80,25 @@ func get_micro_generation() -> int:
 
 func get_meta_bits() -> Array[bool]:
 	return _display.duplicate()
+
+
+func get_field_info() -> Dictionary:
+	if _field.is_empty():
+		return {}
+	return {
+		"grid_n": _n, "words_x": _side >> 5, "rows_y": _side,
+		"padded_size": Vector2i(_side, _side), "total_cells": _side * _side,
+		"pitch": PITCH, "left_pad": PAD, "overhang": OVERHANG,
+		"field_bounds": Rect2i(PAD, PAD, PITCH * _n, PITCH * _n),
+	}
+
+
+func get_packed_field_copy() -> PackedByteArray:
+	# Only snapshot on field changes. The host template remains valid at
+	# generation zero, including after reset or an unavailable GPU.
+	if _rd != null and _generation > 0:
+		return _read_current()
+	return _field.duplicate()
 
 
 func start_priming() -> void:

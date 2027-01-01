@@ -1,0 +1,13 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://qntl0gluwyjd"
+path="res://.godot/imported/nested_density.glsl-069323cd17bf2320f0c00c38172297ff.res"
+
+[deps]
+
+source_file="res://scripts/nested/nested_density.glsl"
+dest_files=["res://.godot/imported/nested_density.glsl-069323cd17bf2320f0c00c38172297ff.res"]
+
+[params]

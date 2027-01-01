@@ -47,6 +47,7 @@ func _run() -> void:
 		await _jobs()
 	if not failed:
 		_blinker(4)
+		_blinker(6)
 		_blinker(8)
 	engine.free()
 	print("Nested engine: ", "FAIL" if failed else "PASS")

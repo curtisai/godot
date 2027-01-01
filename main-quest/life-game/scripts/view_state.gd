@@ -60,6 +60,11 @@ func pan_by_screen_delta(delta: Vector2) -> void:
 	_pan_y += delta.y
 
 
+func place_cell(cell: Vector2i, screen: Vector2) -> void:
+	_pan_x = float(screen.x) - cell.x * zoom
+	_pan_y = float(screen.y) - cell.y * zoom
+
+
 # Zoom around a screen point (usually the mouse cursor): find the world point
 # under that pixel first (in double precision), then move `pan` so the same
 # world point stays under the same pixel after the zoom changes. The clamp

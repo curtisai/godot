@@ -21,6 +21,10 @@ signal reset_requested
 signal pattern_selected(pattern_name: String)
 signal speed_changed(speed: float)
 signal view_all_requested
+signal nested_requested
+signal grid_selected(n: int)
+
+enum Mode { REGULAR, CROP, ENTERING, NESTED, EXITING }
 
 const PatternCatalog = preload("res://scripts/pattern_catalog.gd")
 const LifeModel = preload("res://scripts/life_model.gd")
@@ -36,11 +40,15 @@ var _step_forward_button: Button
 var _step_backward_button: Button
 var _reset_button: Button
 var _view_all_button: Button
+var _nested_button: Button
+var _grid: OptionButton
+var _panel: PanelContainer
 var _pattern_buttons: Array[Button] = []
 
 
 func _ready() -> void:
 	var panel := PanelContainer.new()
+	_panel = panel
 	panel.position = Vector2(12, 12)
 	# STOP makes this Control consume mouse clicks on its whole rectangle,
 	# including empty padding, so BoardView (which listens in `_unhandled_input`)
@@ -116,6 +124,31 @@ func _ready() -> void:
 	_reset_button.pressed.connect(func(): reset_requested.emit())
 	_view_all_button = _add_control_button(controls, "View All")
 	_view_all_button.pressed.connect(func(): view_all_requested.emit())
+	_nested_button = _add_control_button(controls, "Enter Nested")
+	_nested_button.pressed.connect(func(): nested_requested.emit())
+	var label := Label.new()
+	label.text = "Grid"
+	controls.add_child(label)
+	_grid = OptionButton.new()
+	_grid.add_item("4×4 (fast)", 4)
+	_grid.add_item("6×6 (medium)", 6)
+	_grid.add_item("8×8 (slow)", 8)
+	_grid.select(2)
+	_grid.item_selected.connect(func(index): grid_selected.emit(_grid.get_item_id(index)))
+	controls.add_child(_grid)
+
+
+func panel_right() -> float:
+	return _panel.get_rect().end.x
+
+
+func show_nested_error() -> void:
+	var dialog := AcceptDialog.new()
+	dialog.dialog_text = "Nested mode requires GPU compute support.\nCould not load the nested field."
+	dialog.close_requested.connect(dialog.queue_free)
+	dialog.confirmed.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()
 
 
 func _add_control_button(parent: Control, label_text: String) -> Button:
@@ -138,21 +171,31 @@ func _on_speed_slider_changed(value: float) -> void:
 # Called by main.gd whenever the model changes. Enforces which controls are
 # valid in each state (e.g. no stepping/editing while auto-playing) and shows
 # the current playback direction.
-func update_state(play_mode: int, generation: int, can_step_backward: bool) -> void:
+func update_state(play_mode: int, generation: int, can_step_backward: bool, mode := Mode.REGULAR) -> void:
 	var is_playing: bool = play_mode != LifeModel.PlayMode.STOPPED
-	_generation_label.text = "Generation: %d" % generation
-	if play_mode == LifeModel.PlayMode.FORWARD:
+	var locked := mode != Mode.REGULAR
+	var transition := mode == Mode.ENTERING or mode == Mode.EXITING
+	_generation_label.text = "Nested Life" if locked else "Generation: %d" % generation
+	if mode == Mode.CROP:
+		_state_label.text = "Crop: click or Enter to keep · Esc to cancel"
+	elif locked:
+		_state_label.text = "Stopped" if not transition else "Switching view…"
+	elif play_mode == LifeModel.PlayMode.FORWARD:
 		_state_label.text = "Playing forward"
 	elif play_mode == LifeModel.PlayMode.BACKWARD:
 		_state_label.text = "Reverting backward"
 	else:
 		_state_label.text = "Stopped"
-	_start_button.disabled = false
-	_reset_button.disabled = false
-	_view_all_button.disabled = false
-	_stop_button.disabled = not is_playing
-	_revert_button.disabled = not can_step_backward
-	_step_backward_button.disabled = is_playing or not can_step_backward
-	_step_forward_button.disabled = is_playing
+	_grid.disabled = locked
+	_nested_button.disabled = transition or mode == Mode.CROP
+	_nested_button.text = "Exit Nested" if mode in [Mode.NESTED, Mode.EXITING] else "Enter Nested"
+	_speed_slider.editable = not locked
+	_start_button.disabled = locked
+	_reset_button.disabled = locked
+	_view_all_button.disabled = transition
+	_stop_button.disabled = locked or not is_playing
+	_revert_button.disabled = locked or not can_step_backward
+	_step_backward_button.disabled = locked or is_playing or not can_step_backward
+	_step_forward_button.disabled = locked or is_playing
 	for button in _pattern_buttons:
-		button.disabled = is_playing
+		button.disabled = locked or is_playing

@@ -42,6 +42,7 @@ func _process(_delta: float) -> bool:
     _test_board_view_redraws_on_resize()
     _test_hud_direction_state()
     _test_hud_speed_slider()
+    _test_nested_ui()
     print("%d checks, %d failures" % [_checks, _failures])
     quit(1 if _failures > 0 else 0)
     return true
@@ -51,6 +52,45 @@ func check(condition: bool, message: String) -> void:
     if not condition:
         _failures += 1
         push_error("FAIL: " + message)
+
+func _test_nested_ui() -> void:
+    var game = preload("res://scenes/main.tscn").instantiate()
+    root.add_child(game)
+    var hud = game.hud
+    var board = game.board_view
+    check(hud.has_signal("nested_requested") and hud.has_signal("grid_selected"), "nested HUD signals")
+    check(hud._grid.get_selected_id() == 8 and not hud._grid.disabled, "regular grid defaults to 8")
+    hud._grid.select(1)
+    hud._grid.item_selected.emit(1)
+    var cells: Array[Vector2i] = [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.ONE,
+        Vector2i(10,0), Vector2i(11,0), Vector2i(10,1), Vector2i(11,1)]
+    game.model.load_pattern(cells)
+    game.model.step_forward()
+    game.model.start_forward()
+    hud._nested_button.pressed.emit()
+    check(game.timer.is_stopped() and hud._grid.disabled and not hud._speed_slider.editable, "crop freezes playback and locks grid")
+    var motion := InputEventMouseMotion.new()
+    motion.position = board.view.cell_top_left_screen(Vector2i(-1,2)) + Vector2.ONE
+    board._unhandled_input(motion)
+    check(board.crop_rect() == Rect2i(-4,-1,6,6), "selected 6x6 crop follows pointer")
+    var pan := InputEventPanGesture.new()
+    pan.delta = Vector2(32,0)
+    board._unhandled_input(pan)
+    check(board.crop_rect() == Rect2i(-5,-1,6,6), "stationary pointer follows pan")
+    var esc := InputEventKey.new()
+    esc.keycode = KEY_ESCAPE
+    esc.pressed = true
+    board._unhandled_input(esc)
+    check(not game.timer.is_stopped() and game.model.generation() == 1 and game.model.history_length() == 2, "cancel resumes timeline")
+    check_set_eq(game.model.get_live_cells(), cells, "crop cancel preserves cells")
+    game.model.stop()
+    if DisplayServer.get_name() == "headless":
+        hud._nested_button.pressed.emit()
+        _send_left_click(board, motion.position, motion.position)
+        check(not hud._grid.disabled and not hud._start_button.disabled and hud._speed_slider.editable, "unavailable GPU unlocks controls")
+        check(game.model.generation() == 1 and game.model.history_length() == 2, "failed crop entry never edits")
+    check_set_eq(game.regular_cells(_meta_bits(6, [0,14,35])), [Vector2i(-3,-3), Vector2i(-1,-1), Vector2i(2,2)], "return centers latest six-grid around origin")
+    game.free()
 
 func _sets_equal(a: Array, b: Array) -> bool:
     if a.size() != b.size():

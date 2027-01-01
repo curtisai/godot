@@ -6,6 +6,9 @@ const LifeModel = preload("res://scripts/life_model.gd")
 const PatternCatalog = preload("res://scripts/pattern_catalog.gd")
 const BoardView = preload("res://scripts/board_view.gd")
 const HUD = preload("res://scripts/hud.gd")
+const NestedPattern = preload("res://scripts/nested/nested_pattern.gd")
+const NestedEngine = preload("res://scripts/nested/nested_engine.gd")
+const NestedRenderer = preload("res://scripts/nested/nested_renderer.gd")
 
 const DEFAULT_GENERATIONS_PER_SECOND := 8.0
 
@@ -14,6 +17,9 @@ const DEFAULT_GENERATIONS_PER_SECOND := 8.0
 @onready var timer: Timer = $Timer
 var model: LifeModel = LifeModel.new()
 var _generations_per_second: float = DEFAULT_GENERATIONS_PER_SECOND
+var _mode := HUD.Mode.REGULAR
+var _grid_n := NestedPattern.NESTED_DEFAULT_N
+var _engine: NestedEngine
 
 
 func _ready() -> void:
@@ -29,7 +35,66 @@ func _ready() -> void:
     hud.pattern_selected.connect(_on_pattern_selected)
     hud.speed_changed.connect(_on_speed_changed)
     hud.view_all_requested.connect(board_view.view_all)
+    hud.grid_selected.connect(func(n): _grid_n = n)
+    hud.nested_requested.connect(_toggle_nested)
+    board_view.crop_confirmed.connect(_enter_nested)
+    board_view.crop_cancelled.connect(_cancel_crop)
     timer.timeout.connect(_on_tick_timeout)
+    _refresh()
+
+
+func _toggle_nested() -> void:
+    if _mode == HUD.Mode.NESTED:
+        _leave_nested()
+    elif _mode == HUD.Mode.REGULAR:
+        var cells := model.get_live_cells()
+        if NestedPattern.bounds_fit(cells, _grid_n):
+            _enter_nested(NestedPattern.centered_origin(cells, _grid_n))
+        else:
+            _mode = HUD.Mode.CROP
+            board_view.begin_crop(_grid_n)
+            _refresh()
+
+
+func _cancel_crop() -> void:
+    board_view.end_crop()
+    _mode = HUD.Mode.REGULAR
+    _refresh()
+
+
+func _enter_nested(origin: Vector2i) -> void:
+    _mode = HUD.Mode.ENTERING
+    _refresh()
+    var bits := NestedPattern.clip_to_meta_bits(model.get_live_cells(), origin, _grid_n)
+    _engine = NestedEngine.new()
+    add_child(_engine)
+    var renderer := NestedRenderer.new()
+    if not _engine.load_meta_bits(bits, _grid_n) or not renderer.set_field(
+            _engine.get_packed_field_copy(), _engine.get_field_info()):
+        _engine.free()
+        _cancel_crop()
+        hud.show_nested_error()
+        return
+    model.stop()
+    await board_view.enter_nested(renderer, _engine.get_field_info(), origin, hud.panel_right())
+    _mode = HUD.Mode.NESTED
+    _refresh()
+
+
+func regular_cells(bits: Array[bool]) -> Array[Vector2i]:
+    var cells := NestedPattern.meta_bits_to_regular_cells(bits, _grid_n)
+    var origin := NestedPattern.crop_origin_for_center(Vector2i.ZERO, _grid_n)
+    for i in cells.size():
+        cells[i] += origin
+    return cells
+
+
+func _leave_nested() -> void:
+    _mode = HUD.Mode.EXITING
+    model.load_pattern(regular_cells(_engine.get_meta_bits()))
+    _engine.free()
+    await board_view.leave_nested(NestedPattern.crop_origin_for_center(Vector2i.ZERO, _grid_n))
+    _mode = HUD.Mode.REGULAR
     _refresh()
 
 
@@ -58,10 +123,12 @@ func _refresh() -> void:
     board_view.set_live_cells(model.get_live_cells())
     var play_mode: int = model.get_play_mode()
     var is_playing: bool = play_mode != LifeModel.PlayMode.STOPPED
-    hud.update_state(play_mode, model.generation(), model.can_step_backward())
+    hud.update_state(play_mode, model.generation(), model.can_step_backward(), _mode)
     # A Timer node emits `timeout` repeatedly once started. Switching between
     # forward and backward keeps it running; stopping pauses it.
-    if is_playing:
+    # Suspend the clock during placement so cancelling retains even the
+    # original playback direction, cursor and forward history.
+    if is_playing and _mode == HUD.Mode.REGULAR:
         if timer.is_stopped():
             timer.start()
     else:

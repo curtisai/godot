@@ -16,6 +16,8 @@ extends Node2D
 # the visible viewport are drawn (culling), so far-away live cells cost nothing.
 
 const ViewState = preload("res://scripts/view_state.gd")
+const NestedPattern = preload("res://scripts/nested/nested_pattern.gd")
+const NestedRenderer = preload("res://scripts/nested/nested_renderer.gd")
 
 const CLICK_MAX_DISTANCE := 5.0
 const KEY_PAN_SPEED := 400.0
@@ -36,6 +38,20 @@ const SELECTION_BORDER := Color(0.45, 0.85, 0.55, 0.9)
 # Emitted on a clean left click (not a drag). The controller listens and asks
 # the model to toggle that cell; BoardView knows nothing about game rules.
 signal cell_clicked(cell: Vector2i)
+signal crop_confirmed(origin: Vector2i)
+signal crop_cancelled
+
+var _crop_n := 0
+var _frozen_crop: Rect2i
+var _pointer := Vector2.ZERO
+var _renderer: NestedRenderer
+var _field_view: ViewState
+var _field_size: Vector2
+var _pitch: int
+var _first_tile: Vector2i
+var _panel_right: float
+var _transition := false
+var _field_alpha := 0.0
 
 var view: ViewState = ViewState.new()
 var _live_cells: Array[Vector2i] = []
@@ -85,6 +101,8 @@ func _apply_view() -> void:
 
 
 func _process(delta: float) -> void:
+	if _transition:
+		return
 	# Keyboard panning: camera moves in the held direction. Moving the camera
 	# right/down means the world origin shifts left/up, hence the minus sign.
 	var direction := Vector2.ZERO
@@ -106,6 +124,22 @@ func _process(delta: float) -> void:
 # chance to consume clicks/wheel events; clicks over the control panel never
 # reach the board.
 func _unhandled_input(event: InputEvent) -> void:
+	if _transition:
+		return
+	if _crop_n > 0:
+		if event is InputEventMouse:
+			_pointer = event.position
+			queue_redraw()
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.keycode == KEY_ESCAPE:
+				crop_cancelled.emit()
+			elif event.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+				crop_confirmed.emit(crop_rect().position)
+			return
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+			if event.pressed:
+				crop_cancelled.emit()
+			return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -133,7 +167,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				# panned, the dust clears without editing a cell, even if the
 				# pointer returned to where it started before release.
 				if not _left_drag_exceeded and mb.position.distance_to(_left_press_position) <= CLICK_MAX_DISTANCE:
-					cell_clicked.emit(view.cell_at_screen(mb.position))
+					if _crop_n > 0:
+						crop_confirmed.emit(crop_rect().position)
+					elif _renderer == null:
+						cell_clicked.emit(view.cell_at_screen(mb.position))
 		elif mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE:
 			if mb.pressed:
 				_pan_button = mb.button_index
@@ -179,6 +216,24 @@ func _draw() -> void:
 	var viewport_size := get_viewport_rect().size
 	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
 		return
+	if _field_alpha < 1.0:
+		_draw_regular(viewport_size)
+	if _field_alpha > 0.0:
+		var texture := _renderer.render_view(_field_view, viewport_size)
+		if texture != null:
+			# The renderer already projects into viewport pixels.
+			draw_set_transform_matrix(transform.affine_inverse())
+			draw_texture(texture, Vector2.ZERO, Color(Color.WHITE, _field_alpha))
+			draw_set_transform_matrix(Transform2D.IDENTITY)
+	if _selecting_zoom:
+		var screen_rect := _selection_screen_rect()
+		if screen_rect.has_area():
+			var local_rect := view.screen_rect_to_local_rect(screen_rect, _origin_cell)
+			draw_rect(local_rect, SELECTION_FILL, true)
+			draw_rect(local_rect, SELECTION_BORDER, false, 2.0 / view.zoom)
+
+
+func _draw_regular(viewport_size: Vector2) -> void:
 	# Visible cell bounds computed with double-precision screen->cell math;
 	# pad by one cell so partially visible cells/grid lines aren't clipped.
 	var first_cell := view.cell_at_screen(Vector2.ZERO)
@@ -200,21 +255,44 @@ func _draw() -> void:
 
 	# Cull: only draw live cells inside the visible cell bounds. Local
 	# coordinates subtract the origin cell so nearby distant cells stay small.
+	var crop := crop_rect()
 	for cell in _live_cells:
 		if cell.x < min_cell.x or cell.x > max_cell.x or cell.y < min_cell.y or cell.y > max_cell.y:
 			continue
 		var local_cell := Vector2(cell.x - _origin_cell.x, cell.y - _origin_cell.y)
-		draw_rect(Rect2(local_cell, Vector2.ONE), CELL_COLOR)
+		var dim := _crop_n > 0 and not crop.has_point(cell)
+		draw_rect(Rect2(local_cell, Vector2.ONE), Color(CELL_COLOR, 0.25) if dim else CELL_COLOR)
+	if _crop_n > 0:
+		var rect := Rect2(Vector2(crop.position - _origin_cell), Vector2(crop.size))
+		draw_rect(rect, SELECTION_FILL)
+		draw_rect(rect, SELECTION_BORDER, false, 2.0 / view.zoom)
 
-	# Zoom-marquee overlay while Shift+dragging. The selection is stored in
-	# screen pixels; convert it to local origin-relative coordinates so this
-	# Node2D's pan/zoom transform maps it back onto the exact screen rectangle.
-	if _selecting_zoom:
-		var screen_rect := _selection_screen_rect()
-		if screen_rect.size.x > 0.0 and screen_rect.size.y > 0.0:
-			var local_rect := view.screen_rect_to_local_rect(screen_rect, _origin_cell)
-			draw_rect(local_rect, SELECTION_FILL, true)
-			draw_rect(local_rect, SELECTION_BORDER, false, 2.0 / view.zoom)
+
+func _reset_gesture() -> void:
+	_left_pressed = false
+	_pan_button = 0
+	_selecting_zoom = false
+	get_viewport().gui_release_focus()
+
+
+func begin_crop(n: int) -> void:
+	_reset_gesture()
+	_crop_n = n
+	_pointer = get_viewport().get_mouse_position()
+	queue_redraw()
+
+
+func crop_rect() -> Rect2i:
+	if _transition:
+		return _frozen_crop
+	var origin := NestedPattern.crop_origin_for_center(view.cell_at_screen(_pointer), _crop_n)
+	return Rect2i(origin, Vector2i.ONE * _crop_n)
+
+
+func end_crop() -> void:
+	_reset_gesture()
+	_crop_n = 0
+	queue_redraw()
 
 
 func _selection_screen_rect() -> Rect2:
@@ -239,6 +317,14 @@ func _finish_selection_zoom() -> void:
 
 
 func view_all() -> void:
+	if _transition:
+		return
+	if _crop_n > 0:
+		get_viewport().gui_release_focus()
+	if _renderer != null:
+		_fit_field(view)
+		_apply_view()
+		return
 	if _live_cells.is_empty():
 		return
 	var min_x: int = _live_cells[0].x
@@ -273,3 +359,76 @@ func set_live_cells(cells: Array[Vector2i]) -> void:
 
 func view_center_cell() -> Vector2i:
 	return view.cell_at_screen(get_viewport_rect().size * 0.5)
+
+
+func _fit_field(camera: ViewState) -> void:
+	var size := get_viewport_rect().size
+	var inset := _panel_right if size.x > _panel_right + 200 else 0.0
+	camera.fit_rect(Rect2(Vector2.ZERO, _field_size), size - Vector2(inset, 0), FIT_MARGIN)
+	camera.pan_by_screen_delta(Vector2(inset, 0))
+
+
+func enter_nested(renderer: NestedRenderer, info: Dictionary, origin: Vector2i, panel_right: float) -> void:
+	_reset_gesture()
+	_frozen_crop = crop_rect()
+	_transition = true
+	_renderer = renderer
+	_pitch = info.pitch
+	_first_tile = info.field_bounds.position
+	_field_size = Vector2(info.padded_size)
+	_panel_right = panel_right
+	_field_view = ViewState.new()
+	await _blend_views(origin, true)
+	_crop_n = 0
+	view = _field_view
+	_transition = false
+	_apply_view()
+
+
+func leave_nested(origin: Vector2i) -> void:
+	_reset_gesture()
+	_transition = true
+	# Pull back from a microscopic view before showing the regular grid.
+	# Interpolate scale logarithmically around the initial focal point.
+	var fit := ViewState.new()
+	_fit_field(fit)
+	var start_zoom := view.zoom
+	var center := get_viewport_rect().size * 0.5
+	var focus := view.screen_to_world(center)
+	var target := fit.world_to_screen(focus)
+	if not is_equal_approx(start_zoom, fit.zoom) or not view.pan.is_equal_approx(fit.pan):
+		var pull_back := func(t: float):
+			view.zoom = exp(lerpf(log(start_zoom), log(fit.zoom), t))
+			view.pan = center.lerp(target, t) - focus * view.zoom
+			_apply_view()
+		await create_tween().tween_method(pull_back, 0.0, 1.0, 0.4).set_trans(Tween.TRANS_SINE).finished
+	view = ViewState.new()
+	view.pan = get_viewport_rect().size * 0.5
+	await _blend_views(origin, false)
+	_renderer = null
+	_field_view = null
+	_transition = false
+	_apply_view()
+
+
+func _blend_views(origin: Vector2i, entering: bool) -> void:
+	var fit := ViewState.new()
+	_fit_field(fit)
+	var regular_zoom := view.zoom
+	var regular_corner := view.cell_top_left_screen(origin)
+	var field_corner := fit.cell_top_left_screen(_first_tile)
+	# One regular square spans one pitch, excluding the outer guard cells.
+	# Both projections use the same moving corner throughout the dissolve.
+	var blend := func(t: float):
+		var corner := field_corner if t == 1.0 else regular_corner.lerp(field_corner, t)
+		view.zoom = lerpf(regular_zoom, fit.zoom * _pitch, t)
+		view.place_cell(origin, corner)
+		_field_view.zoom = view.zoom / _pitch
+		_field_view.place_cell(_first_tile, corner)
+		_field_alpha = smoothstep(0.2, 1.0, t)
+		_apply_view()
+	var start := 0.0 if entering else 1.0
+	blend.call(start)
+	var tween := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_method(blend, start, 1.0 - start, 0.75)
+	await tween.finished

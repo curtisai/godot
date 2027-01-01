@@ -4,7 +4,7 @@
 [ext_resource type="Texture2D" uid="uid://71f01baudfut" path="res://assets/player.png" id="2_4oy4f"]
 [ext_resource type="Script" uid="uid://cmanep0so8iho" path="res://characters/player/player.gd" id="2_ibj0t"]
 
-[node name="Player" unique_id=2123097091 instance=ExtResource("1_jr8aq")]
+[node name="Area2D" unique_id=2123097091 instance=ExtResource("1_jr8aq")]
 collision_layer = 13
 script = ExtResource("2_ibj0t")
 

@@ -32,8 +32,12 @@ func _init() -> void:
 # --- Read-only state -------------------------------------------------------
 
 func get_live_cells() -> Array[Vector2i]:
+	return cells_at_generation(_cursor)
+
+
+func cells_at_generation(index: int) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
-	for cell in _timeline[_cursor]:
+	for cell in _timeline[index]:
 		result.append(cell)
 	return result
 

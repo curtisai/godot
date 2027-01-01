@@ -85,11 +85,16 @@ func get_meta_bits() -> Array[bool]:
 func get_field_info() -> Dictionary:
 	if _field.is_empty():
 		return {}
+	return field_info_for_grid(_n)
+
+
+static func field_info_for_grid(n: int) -> Dictionary:
+	var side := PITCH * n + 2 * PAD
 	return {
-		"grid_n": _n, "words_x": _side >> 5, "rows_y": _side,
-		"padded_size": Vector2i(_side, _side), "total_cells": _side * _side,
+		"grid_n": n, "words_x": side >> 5, "rows_y": side,
+		"padded_size": Vector2i(side, side), "total_cells": side * side,
 		"pitch": PITCH, "left_pad": PAD, "overhang": OVERHANG,
-		"field_bounds": Rect2i(PAD, PAD, PITCH * _n, PITCH * _n),
+		"field_bounds": Rect2i(PAD, PAD, PITCH * n, PITCH * n),
 	}
 
 
@@ -204,7 +209,8 @@ func _notification(what: int) -> void:
 
 
 # The two bundled RLE files contain comments followed by runs (no header).
-func _tile(path: String) -> Array[Vector2i]:
+static func tile(on: bool) -> Array[Vector2i]:
+	var path := "res://spike/data/otca_on.rle" if on else "res://spike/data/otca_off.rle"
 	var cells: Array[Vector2i] = []
 	var x := 0
 	var y := 0
@@ -235,8 +241,8 @@ func _tile(path: String) -> Array[Vector2i]:
 
 
 func _build_field(bits: Array[bool]) -> bool:
-	var on := _tile("res://spike/data/otca_on.rle")
-	var off := _tile("res://spike/data/otca_off.rle")
+	var on := tile(true)
+	var off := tile(false)
 	if on.is_empty() or off.is_empty():
 		push_error("Missing or incomplete OTCA templates")
 		return false

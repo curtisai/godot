@@ -1,9 +1,14 @@
 extends RefCounted
 
 const ViewState = preload("res://scripts/view_state.gd")
+const EngineField = preload("res://scripts/nested/nested_engine.gd")
 
 var _rd: RenderingDevice
 var _density_pipeline: RID
+var _density_set: RID
+var _translate_pipeline: RID
+var _translate_set: RID
+var _meta: Array[bool] = []
 var _view_pipeline: RID
 var _view_shader: RID
 var _field: RID
@@ -17,11 +22,79 @@ var _texture: ImageTexture
 var _last_ms := 0.0
 
 
+func set_meta_bits(bits: Array[bool], grid_n: int) -> bool:
+	if grid_n < 1 or grid_n > 8 or bits.size() != grid_n * grid_n:
+		return false
+	if bits == _meta:
+		return true
+	if bits.size() != _meta.size():
+		var side := grid_n * EngineField.PITCH + 2 * EngineField.PAD
+		var zeros := PackedByteArray()
+		if zeros.resize(side * side >> 3) != OK or not _setup(zeros, side):
+			return false
+		if not _cache_tiles():
+			_release()
+			return false
+	# Two 64-bit masks cover all presets. Refresh neighboring tiles too:
+	# the RLE patterns can extend five cells past their nominal edges.
+	var params := PackedInt32Array([grid_n, _levels[0].y >> 5, EngineField.PAD,
+		EngineField.OVERHANG, 0, 0, 0, 0])
+	for i in bits.size():
+		if bits[i]:
+			params[4 + (i >> 5)] |= 1 << (i & 31)
+		if _meta.is_empty() or bits[i] != _meta[i]:
+			var x := i % grid_n
+			var y := i / grid_n
+			for row in range(maxi(0, y - 1), mini(grid_n, y + 2)):
+				for col in range(maxi(0, x - 1), mini(grid_n, x + 2)):
+					var j := row * grid_n + col
+					params[6 + (j >> 5)] |= 1 << (j & 31)
+	var list := _rd.compute_list_begin()
+	_rd.compute_list_bind_compute_pipeline(list, _translate_pipeline)
+	_rd.compute_list_bind_uniform_set(list, _translate_set, 0)
+	_rd.compute_list_set_push_constant(list, params.to_byte_array(), params.size() * 4)
+	_rd.compute_list_dispatch(list, 1, EngineField.PITCH, bits.size())
+	_rd.compute_list_add_barrier(list)
+	_build_density(list)
+	_meta = bits.duplicate()
+	return true
+
+
+func _cache_tiles() -> bool:
+	var shader := _compile("res://scripts/nested/nested_translate.glsl")
+	if not shader.is_valid():
+		return false
+	_translate_pipeline = _track(_rd.compute_pipeline_create(shader))
+	var width := EngineField.PITCH + 64
+	var height := EngineField.PITCH + 2 * EngineField.OVERHANG
+	var packed := PackedByteArray()
+	packed.resize(width * height * 2 >> 3)
+	for bank in 2:
+		var cells := EngineField.tile(bank == 1)
+		if cells.is_empty():
+			return false
+		for cell in cells:
+			var x := cell.x + 32 - EngineField.OVERHANG
+			packed[((cell.y + bank * height) * width + x) >> 3] |= 1 << (x & 7)
+	var tiles := _track(_rd.storage_buffer_create(packed.size(), packed))
+	if not tiles.is_valid() or not _translate_pipeline.is_valid():
+		return false
+	_translate_set = _track(_bind(shader, [tiles, _field]))
+	return _translate_set.is_valid()
+
+
 func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
 	var side: int = field_info.get("rows_y", 0)
 	if side <= 0 or side % 32 != 0 or field_info.get("words_x") != side >> 5 \
 			or packed_bytes.size() != (side * side) >> 3:
 		return false
+	if not _setup(packed_bytes, side):
+		return false
+	_build_density(_rd.compute_list_begin())
+	return true
+
+
+func _setup(packed_bytes: PackedByteArray, side: int) -> bool:
 	_release()
 	_rd = RenderingServer.create_local_rendering_device()
 	if _rd == null:
@@ -51,14 +124,17 @@ func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
 			or not _density_pipeline.is_valid() or not _view_pipeline.is_valid():
 		_release()
 		return false
-	var density_set := _track(_bind(density_shader, [_field, _counts]))
-	if not density_set.is_valid():
+	_density_set = _track(_bind(density_shader, [_field, _counts]))
+	if not _density_set.is_valid():
 		_release()
 		return false
-	var list := _rd.compute_list_begin()
+	return true
+
+
+func _build_density(list: int) -> void:
 	_rd.compute_list_bind_compute_pipeline(list, _density_pipeline)
-	_rd.compute_list_bind_uniform_set(list, density_set, 0)
-	var src := Vector2i(0, side >> 5)
+	_rd.compute_list_bind_uniform_set(list, _density_set, 0)
+	var src := Vector2i(0, _levels[0].y >> 5)
 	for i in range(2, _levels.size()):
 		var dst := _levels[i]
 		var params := PackedInt32Array([src.x, src.y, dst.x, dst.y]).to_byte_array()
@@ -70,7 +146,6 @@ func set_field(packed_bytes: PackedByteArray, field_info: Dictionary) -> bool:
 	_rd.compute_list_end()
 	_rd.submit()
 	_rd.sync()
-	return true
 
 
 func render_view(view: ViewState, viewport_size: Vector2) -> Texture2D:
@@ -157,6 +232,7 @@ func _free_view() -> void:
 
 
 func _release() -> void:
+	_meta.clear()
 	if _rd == null:
 		return
 	_free_view()

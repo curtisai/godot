@@ -385,6 +385,13 @@ func enter_nested(renderer: NestedRenderer, info: Dictionary, origin: Vector2i, 
 	_apply_view()
 
 
+func update_nested_meta(bits: Array[bool], n: int) -> bool:
+	if not _renderer.set_meta_bits(bits, n):
+		return false
+	queue_redraw()
+	return true
+
+
 func update_nested_field(packed: PackedByteArray, info: Dictionary) -> bool:
 	if not _renderer.set_field(packed, info):
 		return false

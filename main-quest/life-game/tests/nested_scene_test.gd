@@ -34,6 +34,8 @@ func _run() -> void:
 	root.add_child(game)
 	board = game.board_view
 	hud = game.hud
+	hud._nested_type_selector.select(1)
+	hud._nested_type_selector.item_selected.emit(1)
 	await process_frame
 	_check(hud.has_signal("nested_requested"), "scene supports nested entry")
 	if not failed:

@@ -51,6 +51,8 @@ func _run() -> void:
 	game = preload("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
 	hud = game.hud
+	hud._nested_type_selector.select(1)
+	hud._nested_type_selector.item_selected.emit(1)
 	await process_frame
 	hud._grid.select(0)
 	hud._grid.item_selected.emit(0)

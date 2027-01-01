@@ -33,6 +33,7 @@ func _process(_delta: float) -> bool:
     _test_nested_crop()
     _test_nested_generation()
     _test_fast_timeline()
+    _test_fast_sparse()
     _test_nested_invalid_sizes()
     _test_view_state()
     _test_view_fit()
@@ -63,7 +64,10 @@ func _test_nested_ui() -> void:
     var hud = game.hud
     var board = game.board_view
     check(hud.has_signal("nested_requested") and hud.has_signal("grid_selected"), "nested HUD signals")
-    check(hud._grid.get_selected_id() == 8 and not hud._grid.disabled, "regular grid defaults to 8")
+    check(hud._grid.get_selected_id() == 8 and hud._grid.disabled, "Fast disables default grid of 8")
+    hud._nested_type_selector.select(1)
+    hud._nested_type_selector.item_selected.emit(1)
+    check(not hud._grid.disabled, "Slow-motion enables crop grid")
     hud._grid.select(1)
     hud._grid.item_selected.emit(1)
     var cells: Array[Vector2i] = [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.ONE,
@@ -315,12 +319,12 @@ func _test_fast_timeline() -> void:
     check(not m.step_backward() and not m.tick(), "Fast stopped at zero")
     m.start_backward()
     check(m.get_play_mode() == LifeModel.PlayMode.STOPPED, "Fast cannot reverse at zero")
-    check(m.step_forward() and m.get_bits() == _meta_bits(4, [1,5]), "Fast clips edge births")
+    check(m.step_forward() and m.get_bits() == _meta_bits(4, [1,5]), "Fast bit view hides outside births")
     check(m.can_step_backward() and m.step_backward() and m.generation() == 0, "Fast step back")
     m.start_forward()
     check(m.tick() and m.history_length() == 2 and m.generation() == 1, "Fast replay reuses snapshot")
     check(not m.step_forward() and not m.step_backward(), "Fast locks steps during playback")
-    check(m.tick() and m.get_bits() == _meta_bits(4, []), "Fast edge pair dies")
+    check(m.tick() and m.get_bits() == _meta_bits(4, [0,1,2]), "outside birth sustains Fast edge blinker")
     m.start_backward()
     check(m.get_play_mode() == LifeModel.PlayMode.BACKWARD and m.tick() and m.get_bits() == _meta_bits(4, [1,5]), "Fast reverse tick")
     check(m.tick() and not m.tick() and m.generation() == 0, "Fast reverse auto-stops")
@@ -340,6 +344,49 @@ func _test_fast_timeline() -> void:
     m.stop()
     check(not m.tick() and m.step_forward() and m.get_bits() == _meta_bits(6, []), "Fast stop and new bounds")
     m.changed.disconnect(record)
+    m.resume_reverse([_meta_bits(6, [0,1])])
+    check(m.tick() and m.get_bits() == _meta_bits(6, [0,1]), "Fast accepts legacy reverse history")
+
+func _test_fast_sparse() -> void:
+    var m := preload("res://scripts/nested/nested_fast_model.gd").new()
+    m.load_cells([])
+    check(m.step_forward() and m.get_cells().is_empty(), "empty Fast run can advance")
+    var offset := Vector2i(-20000001, 30000000)
+    var horizontal: Array[Vector2i] = [offset + Vector2i.LEFT, offset, offset + Vector2i.RIGHT]
+    var vertical: Array[Vector2i] = [offset + Vector2i.UP, offset, offset + Vector2i.DOWN]
+    var input := horizontal.duplicate()
+    input.append(offset)
+    m.load_cells(input)
+    input.clear()
+    m.get_cells().clear()
+    check_set_eq(m.get_cells(), horizontal, "Fast isolates and deduplicates sparse input")
+    check(m.step_forward() and m.can_step_backward(), "Fast sparse step creates history")
+    check_set_eq(m.get_cells(), vertical, "distant signed Fast blinker rotates")
+    check(m.step_backward() and m.generation() == 0, "Fast sparse step back")
+    check_set_eq(m.get_cells(), horizontal, "Fast restores exact distant snapshot")
+    m.start_forward()
+    check(m.tick() and m.history_length() == 2, "Fast replays sparse future")
+    m.start_backward()
+    check(m.tick() and not m.tick() and m.generation() == 0, "Fast sparse revert stops at entry")
+    var glider := PatternCatalog.get_cells("Glider")
+    var moved: Array[Vector2i] = []
+    for cell in glider:
+        moved.append(cell + Vector2i.ONE)
+    var entry := glider + horizontal
+    m.load_cells(entry)
+    check(m.history_length() == 1 and m.generation() == 0, "Fast sparse load clears history")
+    m.start_forward()
+    for i in 4:
+        m.tick()
+    check_set_eq(m.get_cells(), moved + horizontal, "Fast glider moves independently of distant blinker")
+    var past := horizontal.duplicate()
+    m.resume_reverse([past, vertical])
+    past.clear()
+    check(m.tick() and m.tick() and not m.tick(), "Fast resumes sparse reverse history")
+    check_set_eq(m.get_cells(), horizontal, "Fast owns past snapshots")
+    m.reset()
+    check(m.generation() == 0 and m.history_length() == 1 and not m.tick(), "Fast reset clears imported history")
+    check_set_eq(m.get_cells(), entry, "Fast reset restores entry")
 
 func _test_nested_invalid_sizes() -> void:
     for n: int in [0, -1]:
@@ -723,6 +770,7 @@ func _test_hud_nested_type() -> void:
         hud.free()
         return
     var selector = hud._nested_type_selector
+    check(hud._grid.disabled, "Fast starts with grid disabled")
     check(not selector.disabled and selector.get_selected_id() == 0 and hud._nested_type == 0, "default nested type is Fast")
     check(selector.item_count == 2 and selector.get_item_text(0) == "Fast (for fun)" and selector.get_item_text(1) == "Slow-motion (genuine)", "nested type choices")
     var selections := []
@@ -730,14 +778,22 @@ func _test_hud_nested_type() -> void:
     selector.select(1)
     selector.item_selected.emit(1)
     check(selections == [1] and hud._nested_type == 1, "selecting Slow-motion stores and emits ID 1")
+    check(not hud._grid.disabled, "Slow enables grid immediately")
     for mode in [HUD.Mode.CROP, HUD.Mode.ENTERING, HUD.Mode.NESTED, HUD.Mode.EXITING]:
         hud.update_state(LifeModel.PlayMode.STOPPED, 0, false, mode)
         check(selector.disabled, "nested type locked in mode %d" % mode)
+        check(hud._grid.disabled, "grid locked in mode %d" % mode)
+        selector.select(0)
+        selector.item_selected.emit(0)
+        check(selections == [1] and selector.get_selected_id() == 1, "ignore locked switch in mode %d" % mode)
     hud.update_state(LifeModel.PlayMode.STOPPED, 0, false)
     check(not selector.disabled and selector.get_selected_id() == 1, "regular restores selector and keeps choice")
     selector.select(0)
     selector.item_selected.emit(0)
     check(selections == [1, 0] and hud._nested_type == 0, "selecting Fast stores and emits ID 0")
+    check(hud._grid.disabled, "Fast disables grid immediately")
+    hud.update_state(LifeModel.PlayMode.FORWARD, 1, true)
+    check(hud._grid.disabled and not selector.disabled, "Fast regular refresh keeps grid disabled")
     hud.free()
 
 func _test_hud_nested_fast() -> void:
@@ -772,6 +828,8 @@ func _test_hud_nested_playback() -> void:
     var hud = HUD.new()
     root.add_child(hud)
     hud._speed_slider.value = 17
+    hud._nested_type_selector.select(1)
+    hud._nested_type_selector.item_selected.emit(1)
     hud.update_state(LifeModel.PlayMode.STOPPED, 3, true, HUD.Mode.NESTED)
     check(hud._start_button.disabled and hud._step_forward_button.disabled, "nested waits for playback flags")
     check(hud._speed_label.text == "Speed: N/A (slow-motion)", "slow-motion replaces regular speed")

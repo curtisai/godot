@@ -154,6 +154,6 @@ func _scene(game, n: int) -> void:
 	await create_timer(0.4).timeout
 	_check(board._field_alpha > 0 and board._field_alpha < 1, "exit blend")
 	await create_timer(0.5).timeout
-	_check(game._fast == null and board._renderer == null and not hud._grid.disabled
+	_check(game._fast == null and board._renderer == null and hud._grid.disabled and not hud._nested_type_selector.disabled
 		and hud._speed_label.text == "Speed: 30 gen/s", "release and restore")
 	_check(game.model.get_live_cells() == expected and game.model.history_length() == 1, "fresh latest run")

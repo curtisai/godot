@@ -157,10 +157,20 @@ func _ready() -> void:
 	_nested_type_selector.select(0)
 	_nested_type_selector.item_selected.connect(_on_nested_type_selected)
 	controls.add_child(_nested_type_selector)
+	_update_selectors(false)
+
+
+func _update_selectors(locked: bool) -> void:
+	_nested_type_selector.disabled = locked
+	_grid.disabled = locked or _nested_type == NestedType.FAST
 
 
 func _on_nested_type_selected(index: int) -> void:
+	if _nested_type_selector.disabled:
+		_nested_type_selector.select(_nested_type_selector.get_item_index(_nested_type))
+		return
 	_nested_type = _nested_type_selector.get_item_id(index)
+	_update_selectors(false)
 	nested_type_selected.emit(_nested_type)
 
 
@@ -251,8 +261,7 @@ func update_nested_playback(status_text: String, progress_ratio: float, can_star
 func _update_shared_controls(mode: Mode, is_playing: bool, timeline_enabled: bool, can_step_backward: bool) -> void:
 	var locked := mode != Mode.REGULAR
 	var transition := mode == Mode.ENTERING or mode == Mode.EXITING
-	_grid.disabled = locked
-	_nested_type_selector.disabled = locked
+	_update_selectors(locked)
 	_nested_button.disabled = transition or mode == Mode.CROP
 	_nested_button.text = "Exit Nested" if mode in [Mode.NESTED, Mode.EXITING] else "Enter Nested"
 	_speed_slider.editable = timeline_enabled

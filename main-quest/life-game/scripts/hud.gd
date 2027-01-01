@@ -31,6 +31,7 @@ const LifeModel = preload("res://scripts/life_model.gd")
 
 var _generation_label: Label
 var _state_label: Label
+var _nested_progress: ProgressBar
 var _speed_label: Label
 var _speed_slider: HSlider
 var _start_button: Button
@@ -73,6 +74,12 @@ func _ready() -> void:
 	_state_label = Label.new()
 	_state_label.text = "Stopped"
 	vbox.add_child(_state_label)
+
+	_nested_progress = ProgressBar.new()
+	_nested_progress.show_percentage = false # The status already includes the percentage.
+	_nested_progress.custom_minimum_size.y = 10
+	_nested_progress.hide()
+	vbox.add_child(_nested_progress)
 
 	# HSlider is a Control for picking a number in a range. Range supplies
 	# min_value/max_value/step/value; `value_changed` fires continuously while
@@ -172,30 +179,56 @@ func _on_speed_slider_changed(value: float) -> void:
 # valid in each state (e.g. no stepping/editing while auto-playing) and shows
 # the current playback direction.
 func update_state(play_mode: int, generation: int, can_step_backward: bool, mode := Mode.REGULAR) -> void:
-	var is_playing: bool = play_mode != LifeModel.PlayMode.STOPPED
+	if mode == Mode.NESTED:
+		update_nested_playback("Stopped", 0.0, false, false, false, false)
+		return
 	var locked := mode != Mode.REGULAR
-	var transition := mode == Mode.ENTERING or mode == Mode.EXITING
+	_nested_progress.hide()
+	_speed_label.text = "Speed: %d gen/s" % int(_speed_slider.value)
 	_generation_label.text = "Nested Life" if locked else "Generation: %d" % generation
 	if mode == Mode.CROP:
 		_state_label.text = "Crop: click or Enter to keep · Esc to cancel"
 	elif locked:
-		_state_label.text = "Stopped" if not transition else "Switching view…"
+		_state_label.text = "Switching view…"
 	elif play_mode == LifeModel.PlayMode.FORWARD:
 		_state_label.text = "Playing forward"
 	elif play_mode == LifeModel.PlayMode.BACKWARD:
 		_state_label.text = "Reverting backward"
 	else:
 		_state_label.text = "Stopped"
+	var is_playing := play_mode != LifeModel.PlayMode.STOPPED
+	_update_shared_controls(mode, is_playing, can_step_backward)
+	_start_button.disabled = locked
+	_reset_button.disabled = locked
+	_stop_button.disabled = locked or not is_playing
+	_step_forward_button.disabled = locked or is_playing
+
+
+# During nested playback the controller supplies the available actions and
+# progress directly; regular timeline history never applies to a meta-step.
+func update_nested_playback(status_text: String, progress_ratio: float, can_start: bool,
+		can_stop: bool, can_step_forward: bool, can_reset: bool) -> void:
+	_generation_label.text = "Nested Life"
+	_state_label.text = status_text
+	_nested_progress.value = progress_ratio * 100.0
+	_nested_progress.show()
+	_speed_label.text = "Speed: N/A (nested)"
+	_update_shared_controls(Mode.NESTED, false, false)
+	_start_button.disabled = not can_start
+	_stop_button.disabled = not can_stop
+	_step_forward_button.disabled = not can_step_forward
+	_reset_button.disabled = not can_reset
+
+
+func _update_shared_controls(mode: Mode, is_playing: bool, can_step_backward: bool) -> void:
+	var locked := mode != Mode.REGULAR
+	var transition := mode == Mode.ENTERING or mode == Mode.EXITING
 	_grid.disabled = locked
 	_nested_button.disabled = transition or mode == Mode.CROP
 	_nested_button.text = "Exit Nested" if mode in [Mode.NESTED, Mode.EXITING] else "Enter Nested"
 	_speed_slider.editable = not locked
-	_start_button.disabled = locked
-	_reset_button.disabled = locked
 	_view_all_button.disabled = transition
-	_stop_button.disabled = locked or not is_playing
 	_revert_button.disabled = locked or not can_step_backward
 	_step_backward_button.disabled = locked or is_playing or not can_step_backward
-	_step_forward_button.disabled = locked or is_playing
 	for button in _pattern_buttons:
 		button.disabled = locked or is_playing

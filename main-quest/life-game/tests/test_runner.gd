@@ -5,6 +5,7 @@ extends SceneTree
 # exit code (0 = all passed), which is how CI/headless checks read the result.
 
 const LifeModel = preload("res://scripts/life_model.gd")
+const NestedPattern = preload("res://scripts/nested/nested_pattern.gd")
 const PatternCatalog = preload("res://scripts/pattern_catalog.gd")
 const ViewState = preload("res://scripts/view_state.gd")
 const BoardView = preload("res://scripts/board_view.gd")
@@ -28,6 +29,10 @@ func _process(_delta: float) -> bool:
     _test_timeline_editing_and_reset()
     _test_playback_and_revert()
     _test_pattern_catalog()
+    _test_nested_bounds()
+    _test_nested_crop()
+    _test_nested_generation()
+    _test_nested_invalid_sizes()
     _test_view_state()
     _test_view_fit()
     _test_distant_zoom_precision()
@@ -205,6 +210,64 @@ func _test_pattern_catalog() -> void:
     check(PatternCatalog.get_cells("Unknown").is_empty(), "unknown pattern returns empty")
     check_set_eq(PatternCatalog.get_centered_cells("Blinker", Vector2i(0,0)), [Vector2i(-1,0), Vector2i(0,0), Vector2i(1,0)], "blinker centered at origin")
     check_set_eq(PatternCatalog.get_centered_cells("Block", Vector2i(-100,-200)), [Vector2i(-100,-200), Vector2i(-99,-200), Vector2i(-100,-199), Vector2i(-99,-199)], "block centered far negative")
+
+func _test_nested_bounds() -> void:
+    check(NestedPattern.bounds_fit([]), "empty pattern fits")
+    check(not NestedPattern.bounds_fit([Vector2i.MIN, Vector2i.MAX]), "full coordinate span cannot fit")
+    check(NestedPattern.centered_origin([]) == Vector2i.ZERO, "empty pattern centers at zero")
+    var line: Array[Vector2i] = [Vector2i(-3,7), Vector2i(-5,7)]
+    check(NestedPattern.centered_origin(line) == Vector2i(-7,4), "default crop centers 3x1 in 8x8")
+    check(NestedPattern.centered_origin(line, 4) == Vector2i(-5,6), "4x4 crop floors odd padding")
+    check(NestedPattern.crop_origin_for_center(Vector2i(-2,9)) == Vector2i(-6,5), "default pointer at (4,4)")
+    check(NestedPattern.crop_origin_for_center(Vector2i(-2,9), 4) == Vector2i(-4,7), "4x4 pointer at (2,2)")
+    for n: int in [4, 8]:
+        var start := Vector2i(-10,2)
+        check(NestedPattern.bounds_fit([start, start + Vector2i(n-1,n-1)], n), "exact fit n=%d" % n)
+        check(not NestedPattern.bounds_fit([start, start + Vector2i(n,0)], n), "too wide n=%d" % n)
+        check(not NestedPattern.bounds_fit([start, start + Vector2i(0,n)], n), "too tall n=%d" % n)
+
+func _meta_bits(n: int, indices: Array[int]) -> Array[bool]:
+    var bits: Array[bool] = []
+    bits.resize(n * n)
+    for index in indices:
+        bits[index] = true
+    return bits
+
+func _test_nested_crop() -> void:
+    var origin := Vector2i(-3,5)
+    var cells: Array[Vector2i] = [
+        Vector2i(0,8), Vector2i(-1,6), origin, origin,
+        Vector2i(-4,6), Vector2i(-2,4), Vector2i(1,6), Vector2i(-2,9),
+    ]
+    var expected := _meta_bits(4, [0,6,15])
+    check(NestedPattern.clip_to_meta_bits(cells, origin, 4) == expected, "4x4 clips all four edges and merges duplicates")
+    check(NestedPattern.meta_bits_to_regular_cells(expected, 4) == [Vector2i.ZERO, Vector2i(2,1), Vector2i(3,3)], "restore in relative row-major order")
+    var corners := _meta_bits(8, [7,56])
+    check(NestedPattern.clip_to_meta_bits([Vector2i(4,5), Vector2i(-3,12), Vector2i(5,5)], origin) == corners, "default crop spans eight columns")
+    check(NestedPattern.meta_bits_to_regular_cells(corners) == [Vector2i(7,0), Vector2i(0,7)], "restore default crop corners")
+
+func _test_nested_generation() -> void:
+    for n: int in [4, 8]:
+        var block := _meta_bits(n, [0,1,n,n+1])
+        check(NestedPattern.next_meta_bits(block.duplicate(), n) == block, "corner block stable n=%d" % n)
+        check(NestedPattern.next_meta_bits(_meta_bits(n, [0,1,n]), n) == block, "L births fourth cell n=%d" % n)
+        var horizontal := _meta_bits(n, [n,n+1,n+2])
+        var vertical := _meta_bits(n, [1,n+1,2*n+1])
+        check(NestedPattern.next_meta_bits(horizontal, n) == vertical, "blinker rotates n=%d" % n)
+        check(horizontal == _meta_bits(n, [n,n+1,n+2]), "step preserves input n=%d" % n)
+        check(NestedPattern.next_meta_bits(_meta_bits(n, [0,1,2]), n) == _meta_bits(n, [1,n+1]), "edge births never wrap n=%d" % n)
+    check(NestedPattern.next_meta_bits([true], 1) == [false], "isolated cell dies on 1x1 grid")
+
+func _test_nested_invalid_sizes() -> void:
+    for n: int in [0, -1]:
+        check(not NestedPattern.bounds_fit([], n), "invalid grid cannot fit n=%d" % n)
+        check(NestedPattern.centered_origin([Vector2i.ONE], n) == Vector2i.ZERO, "invalid center n=%d" % n)
+        check(NestedPattern.crop_origin_for_center(Vector2i.ONE, n) == Vector2i.ZERO, "invalid pointer n=%d" % n)
+        check(NestedPattern.clip_to_meta_bits([], Vector2i.ZERO, n).is_empty(), "invalid clip n=%d" % n)
+        check(NestedPattern.meta_bits_to_regular_cells([true], n).is_empty(), "invalid restore n=%d" % n)
+        check(NestedPattern.next_meta_bits([true], n).is_empty(), "invalid generation n=%d" % n)
+    check(NestedPattern.meta_bits_to_regular_cells([true], 4).is_empty(), "reject short bit array")
+    check(NestedPattern.next_meta_bits([true, false], 1).is_empty(), "reject long bit array")
 
 func _test_view_state() -> void:
     var v := ViewState.new()

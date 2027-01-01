@@ -77,7 +77,7 @@ func _round_trip(index: int) -> void:
 	if failed:
 		return
 	_check(hud._grid.disabled and not hud._speed_slider.editable and hud._pattern_buttons[0].disabled
-		and hud._start_button.disabled and hud._reset_button.disabled and not hud._view_all_button.disabled, "nested controls")
+		and hud._start_button.disabled and not hud._reset_button.disabled and not hud._view_all_button.disabled, "nested controls")
 	var center: Vector2 = board.view.world_to_screen(Vector2.ONE * (1024 * n + 64))
 	var zoom: float = board.view.zoom
 	_check(zoom < 1 and root.get_visible_rect().has_point(center), "whole field visible")

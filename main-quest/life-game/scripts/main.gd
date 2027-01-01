@@ -20,18 +20,21 @@ var _generations_per_second: float = DEFAULT_GENERATIONS_PER_SECOND
 var _mode := HUD.Mode.REGULAR
 var _grid_n := NestedPattern.NESTED_DEFAULT_N
 var _engine: NestedEngine
+var _nested_playing := false
+var _meta_generation := 0
+var _progress_ratio := 0.0
 
 
 func _ready() -> void:
     timer.wait_time = 1.0 / _generations_per_second
     model.changed.connect(_refresh)
     board_view.cell_clicked.connect(_on_cell_clicked)
-    hud.start_requested.connect(model.start_forward)
-    hud.stop_requested.connect(model.stop)
+    hud.start_requested.connect(_start)
+    hud.stop_requested.connect(_stop)
     hud.revert_requested.connect(model.start_backward)
-    hud.step_forward_requested.connect(model.step_forward)
+    hud.step_forward_requested.connect(_step_forward)
     hud.step_backward_requested.connect(model.step_backward)
-    hud.reset_requested.connect(model.reset)
+    hud.reset_requested.connect(_reset)
     hud.pattern_selected.connect(_on_pattern_selected)
     hud.speed_changed.connect(_on_speed_changed)
     hud.view_all_requested.connect(board_view.view_all)
@@ -75,10 +78,133 @@ func _enter_nested(origin: Vector2i) -> void:
         _cancel_crop()
         hud.show_nested_error()
         return
+    _engine.progress.connect(_on_progress)
+    _engine.priming_completed.connect(_on_period_completed)
+    _engine.meta_step_completed.connect(_on_meta_step_completed)
+    _engine.job_cancelled.connect(_on_job_cancelled)
+    # Either direction resumes forward; the nested field has no history.
+    _nested_playing = model.get_play_mode() != LifeModel.PlayMode.STOPPED
     model.stop()
     await board_view.enter_nested(renderer, _engine.get_field_info(), origin, hud.panel_right())
     _mode = HUD.Mode.NESTED
-    _refresh()
+    _prime()
+
+
+func _prime() -> void:
+    _meta_generation = 0
+    _progress_ratio = 0.0
+    _engine.start_priming()
+    if not _engine.is_busy():
+        _nested_error()
+        return
+    _refresh_nested()
+
+
+func _start() -> void:
+    if _mode == HUD.Mode.REGULAR:
+        model.start_forward()
+    elif _mode == HUD.Mode.NESTED and _engine.is_primed():
+        if _engine.is_paused():
+            _nested_playing = true
+            _engine.resume()
+            _refresh_nested()
+        elif not _engine.is_busy():
+            _nested_playing = true
+            _begin_step()
+
+
+func _stop() -> void:
+    if _mode == HUD.Mode.REGULAR:
+        model.stop()
+    elif _mode == HUD.Mode.NESTED and _engine.is_primed():
+        _nested_playing = false
+        _engine.pause()
+        _refresh_nested()
+
+
+func _step_forward() -> void:
+    if _mode == HUD.Mode.REGULAR:
+        model.step_forward()
+    elif _mode == HUD.Mode.NESTED and _engine.is_primed() and not _engine.is_busy():
+        _begin_step()
+
+
+func _begin_step() -> void:
+    _progress_ratio = 0.0
+    _engine.start_step_meta()
+    _refresh_nested()
+
+
+func _reset() -> void:
+    if _mode == HUD.Mode.REGULAR:
+        model.reset()
+    elif _mode == HUD.Mode.NESTED:
+        _nested_playing = false
+        _engine.reset()
+        if _refresh_field():
+            _prime()
+
+
+func _refresh_field() -> bool:
+    if board_view.update_nested_field(_engine.get_packed_field_copy(), _engine.get_field_info()):
+        return true
+    _nested_error()
+    return false
+
+
+func _on_progress(done: int, total: int) -> void:
+    _progress_ratio = float(done) / total
+    _refresh_nested()
+
+
+func _on_meta_step_completed(_bits: Array[bool]) -> void:
+    _meta_generation += 1
+    _on_period_completed()
+
+
+func _on_period_completed() -> void:
+    # Priming also changes the circuitry, but leaves the display at gen 0.
+    if not _refresh_field():
+        return
+    if _nested_playing:
+        _begin_step()
+    else:
+        _refresh_nested()
+
+
+func _on_job_cancelled() -> void:
+    _nested_playing = false
+    # Reset re-primes synchronously. A cancelled job still idle next frame
+    # indicates a decode failure. Never free the engine inside its callback.
+    if _mode == HUD.Mode.NESTED:
+        _check_cancelled.call_deferred()
+
+
+func _check_cancelled() -> void:
+    if _mode == HUD.Mode.NESTED and not _engine.is_busy() and not _engine.is_primed():
+        _nested_error()
+
+
+func _nested_error() -> void:
+    _leave_nested()
+    hud.show_nested_error()
+
+
+func _refresh_nested() -> void:
+    var percent := floori(_progress_ratio * 100)
+    var primed := _engine.is_primed()
+    var ready := primed and not _engine.is_busy()
+    var paused := _engine.is_paused()
+    var status := "Nested: priming %d%%" % percent
+    if ready:
+        status = "Nested: ready meta-gen %d" % _meta_generation
+    elif primed:
+        var action := "playing" if _nested_playing else "stepping"
+        if paused:
+            action = "paused"
+        status = "Nested: %s meta-gen %d (%d%%)" % [action, _meta_generation, percent]
+    hud.update_nested_playback(status, _progress_ratio, ready or paused,
+            primed and not ready and not paused, ready, true)
 
 
 func regular_cells(bits: Array[bool]) -> Array[Vector2i]:
@@ -91,8 +217,12 @@ func regular_cells(bits: Array[bool]) -> Array[Vector2i]:
 
 func _leave_nested() -> void:
     _mode = HUD.Mode.EXITING
+    _nested_playing = false
+    # Cancellation resets the display, so copy the last complete step first.
     model.load_pattern(regular_cells(_engine.get_meta_bits()))
-    _engine.free()
+    _engine.cancel()
+    _engine.queue_free()
+    _engine = null
     await board_view.leave_nested(NestedPattern.crop_origin_for_center(Vector2i.ZERO, _grid_n))
     _mode = HUD.Mode.REGULAR
     _refresh()
